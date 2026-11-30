@@ -82,6 +82,9 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
 - Never print raw keychain attribute dumps (names only, `safe_name`).
 - No Cloudflare Access team session (`cloudflareaccess.com` cookies) in the shared
   browser: never export/inject/copy; new cookie-writing paths sweep after, in a `finally`.
+- claude.ai check: Team admin billing page outside the `private` instance, `/api/account`
+  session proof inside it; an unstartable private instance is ⏸ unknown (never logged out),
+  ❌ after 72 h without proof; its guided login reads the magic link from Gmail (tp#2717).
 - One cookie scope in one instance holds at most one account; instances
   (`private` 9223, `admin` 9224, `alt` 9225) are selected via `CLAUDE_BROWSER_INSTANCE`.
 - This repo declares **no** `EXTERNAL_DEPS` registry; its external tools are optional.
