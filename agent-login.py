@@ -117,8 +117,10 @@ import unicodedata
 import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # the repo's `broker` package
 # pylint: disable=wrong-import-position
@@ -3061,14 +3063,67 @@ def _check_assisted_row(
     the failure mail lists it only from its second failed RUN (O10)."""
     ok, how, res = assisted_verdict(site)
     if ok is None:
-        print(f"⏸  {site}: {how}")
-        record_check(site, None, how, res or {"phase": "precheck", "code": "busy"})
+        _record_unknown_assisted(site, how, res, failed)
         return
     if not ok and deferred is not None:
         print(f"↻ {site}: {how} — re-checked at the end of this run")
         deferred.append(site)
         return
     _record_assisted(site, ok, how, res, failed)
+
+
+# tp#2717 B2: the private claude.ai / Console rows. Their browser instance
+# cannot start from launchd (tp#1663), so `-c` often reads "could not tell";
+# without a positive proof for this long that unknown becomes a failure, so
+# a real expiry still reaches the failure mail.
+PRIVATE_PROOF_SITES = frozenset({"anthropic-private", "console-private"})
+PRIVATE_PROOF_MAX_AGE_S = 72 * 3600.0
+STALE_PROOF_CODE = "stale_proof"
+
+
+def _swiss_date(ts: float) -> str:
+    """`ts` as a Europe/Zurich local date and time (DD.MM.YYYY HH:MM)."""
+    return datetime.fromtimestamp(ts, ZoneInfo("Europe/Zurich")).strftime(
+        "%d.%m.%Y %H:%M"
+    )
+
+
+def stale_private_proof(site: str, now: float | None = None) -> str | None:
+    """The failure text of a private row whose last positive proof
+    (checks.json ``last_success``; none = never) is at least
+    ``PRIVATE_PROOF_MAX_AGE_S`` old, else None (every other site too)."""
+    if site not in PRIVATE_PROOF_SITES:
+        return None
+    last = (last_checks().get(site) or {}).get("last_success")
+    t = time.time() if now is None else now
+    fix = (
+        "the private browser cannot start from launchd; run "
+        f"`agent-login.py -L {site}` from a terminal"
+    )
+    if not isinstance(last, (int, float)) or isinstance(last, bool):
+        return f"never proven — {fix}"
+    if t - float(last) < PRIVATE_PROOF_MAX_AGE_S:
+        return None
+    return f"not proven since {_swiss_date(float(last))} — {fix}"
+
+
+def _record_unknown_assisted(
+    site: str,
+    how: str,
+    res: dict | None,
+    failed: list[tuple[str, str]],
+) -> None:
+    """`-c`'s "could not tell" for an assisted row: ⏸ and recorded unknown,
+    except a private row without a proof for ``PRIVATE_PROOF_MAX_AGE_S``
+    (and not a real busy: 75 is never a failure). That one is recorded and
+    reported as a failure (`_record_assisted`, with its 2-run mail rule)."""
+    stale = None if is_busy_verdict(None, how) else stale_private_proof(site)
+    if stale:
+        result = {**(res or {}), "phase": "client-proof", "code": STALE_PROOF_CODE}
+        _record_assisted(site, False, stale, result, failed)
+        return
+    print(f"⏸  {site}: {how}")
+    record_check(site, None, how, res or {"phase": "precheck", "code": "busy"})
 
 
 def _record_assisted(
@@ -3082,9 +3137,8 @@ def _record_assisted(
     only at ``invalid_streak`` ≥ 2."""
     print(f"{'✅' if ok else '❌'} {site}: {how}")
     # a check that named another account keeps that verdict (N7)
-    code = (
-        "wrong_account" if (res or {}).get("code") == "wrong_account" else "logged_out"
-    )
+    said = (res or {}).get("code")
+    code = said if said in ("wrong_account", STALE_PROOF_CODE) else "logged_out"
     result = res if ok else {**(res or {}), "phase": "client-proof", "code": code}
     record_check(site, ok, how, result)
     if ok:
@@ -3109,8 +3163,7 @@ def recheck_deferred(deferred: list[str], failed: list[tuple[str, str]]) -> None
     for site in deferred:
         ok, how, res = assisted_verdict(site)
         if ok is None:
-            print(f"⏸  {site}: {how}")
-            record_check(site, None, how, res or {"phase": "precheck", "code": "busy"})
+            _record_unknown_assisted(site, how, res, failed)
             continue
         _record_assisted(site, ok, how, res, failed)
 

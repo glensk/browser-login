@@ -1132,3 +1132,78 @@ def test_gog_bin_prefers_env_then_path(tmp_path, monkeypatch):
     assert jobs.gog_bin() == str(path_gog)
     monkeypatch.setenv("GOG_BIN", str(env_gog))
     assert jobs.gog_bin() == str(env_gog)
+
+
+# tp#2717 B2: a private row that cannot be told for 72 h is a failure.
+_PRIVATE_UNKNOWN = (
+    None,
+    "could not tell — the private browser is down and could not start "
+    "(launchd context?)",
+    None,
+)
+
+
+def _seed_proof(site: str, hours_ago: float) -> None:
+    """A positive proof `hours_ago` hours ago, then an unknown (keeps it)."""
+    now = al.time.time()
+    als.record_check(site, "ok", "logged in", run_id="seed", now=now - hours_ago * 3600)
+    rec = als.record_check(site, "unknown", "could not tell", run_id="seed2", now=now)
+    assert rec["last_success"] == pytest.approx(now - hours_ago * 3600)
+
+
+def test_private_unknown_with_a_recent_proof_stays_unknown(monkeypatch):
+    _seed_proof("anthropic-private", 10)
+    monkeypatch.setattr(al, "assisted_verdict", lambda site: _PRIVATE_UNKNOWN)
+    failed: list = []
+    al._check_assisted_row("anthropic-private", failed, [])
+    rec = al.last_checks()["anthropic-private"]
+    assert rec["state"] == "unknown" and not failed
+    assert als.read(als.LEGACY_FILE)["anthropic-private"]["ok"] is False
+
+
+def test_private_unknown_after_80_h_is_a_failure(monkeypatch, capsys):
+    _seed_proof("console-private", 80)
+    last = al.last_checks()["console-private"]["last_success"]
+    monkeypatch.setattr(al, "assisted_verdict", lambda site: _PRIVATE_UNKNOWN)
+    failed: list = []
+    al._check_assisted_row("console-private", failed, [])
+    rec = al.last_checks()["console-private"]
+    want = (
+        f"not proven since {al._swiss_date(last)} — the private browser cannot "
+        "start from launchd; run `agent-login.py -L console-private` from a terminal"
+    )
+    assert rec["state"] == "failed" and rec["how"] == want
+    assert rec["code"] == al.STALE_PROOF_CODE and rec["last_success"] == last
+    assert f"❌ console-private: {want}" in capsys.readouterr().out
+    legacy = als.read(als.LEGACY_FILE)["console-private"]
+    assert legacy == {**legacy, "ok": False, "how": want}
+    assert not failed  # the first failed run: the mail waits for a second
+    # a second run ≥ 1 h later joins the failure mail (the 2-run rule)
+    monkeypatch.setattr(al, "RUN_ID", "second-run")
+    monkeypatch.setattr(als.time, "time", lambda: last + 82 * 3600)
+    al.recheck_deferred(["console-private"], failed)
+    assert failed == [("console-private", want)]
+
+
+def test_private_unknown_never_proven_is_a_failure(monkeypatch):
+    monkeypatch.setattr(al, "assisted_verdict", lambda site: _PRIVATE_UNKNOWN)
+    failed: list = []
+    al._check_assisted_row("anthropic-private", failed, [])
+    rec = al.last_checks()["anthropic-private"]
+    assert rec["state"] == "failed" and rec["how"].startswith("never proven — ")
+    assert "`agent-login.py -L anthropic-private`" in rec["how"]
+
+
+def test_private_busy_and_other_sites_never_turn_stale(monkeypatch):
+    """75 / a guided login is never a failure; the alarm is for the private
+    rows only."""
+    monkeypatch.setattr(
+        al, "assisted_verdict", lambda site: (None, al.BUSY_RECHECK, None)
+    )
+    failed: list = []
+    al._check_assisted_row("anthropic-private", failed, [])
+    assert al.last_checks()["anthropic-private"]["state"] == "unknown"
+    monkeypatch.setattr(al, "assisted_verdict", lambda site: _PRIVATE_UNKNOWN)
+    al._check_assisted_row("notion", failed, [])
+    assert al.last_checks()["notion"]["state"] == "unknown" and not failed
+    assert al.stale_private_proof("notion") is None
