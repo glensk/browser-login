@@ -45,7 +45,7 @@ Examples:
   ./agent-login.py -c -m        # the same + mail Albert (manual; the daily job does not mail)
   ./agent-login.py -t https://auth.cscs.ch   # SITE may also be a name or login address
   ./agent-login.py -g anibis    # guided login: confirm, then log in via the remote view
-  ./agent-login.py -g anthropic # your login (email code) in the shown shared Chromium
+  ./agent-login.py -g anthropic # your login via the login link claude.ai mails you
   ./agent-login.py -g galaxus-de # your login, straight in the shown window (bot check)
   ./agent-login.py -g notion -F # the same, even with unregistered CDP clients attached
   ./agent-login.py -P           # print every LaunchAgent plist (-I installs, -U removes)
@@ -143,6 +143,8 @@ from agent_login_claude import (  # noqa: E402
     console_account_email,
     instance_session,
 )
+from agent_login_claude import env_set as _env  # noqa: E402
+from agent_login_claude import magic_link_env as _magic_link_env  # noqa: E402
 from agent_login_jobs import (  # noqa: E402
     ACCESS_SWEEP_INTERVAL_S,
     ACCESS_SWEEP_LABEL,
@@ -6252,37 +6254,6 @@ def _safari_plan(
         expected_email=expected or (MAGIC_LINK_ACCOUNTS.get(site, "") if magic else ""),
         mail=mail,
     )
-
-
-@contextlib.contextmanager
-def _env(**values: str) -> Iterator[None]:
-    """Set environment variables for the child processes of the block."""
-    old = {k: os.environ.get(k) for k in values}
-    os.environ.update(values)
-    try:
-        yield
-    finally:
-        for k, v in old.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-
-
-def _magic_link_env(site: str) -> dict[str, str]:
-    """The environment `browser.py login` needs for `site`'s magic link: the
-    account's e-mail and its mailbox (himalaya account + folders,
-    `MAGIC_LINK_MAILBOX`)."""
-    if site in CONSOLE_ACCOUNTS:
-        env = {"CONSOLE_LOGIN_EMAIL": CONSOLE_ACCOUNTS[site]}
-    else:
-        env = {"ANTHROPIC_LOGIN_EMAIL": CLAUDE_ACCOUNTS[site]}
-    account, folders = MAGIC_LINK_MAILBOX.get(site, ("", ""))
-    if account:
-        env["ANTHROPIC_LOGIN_HIMALAYA_ACCOUNT"] = account
-    if folders:
-        env["ANTHROPIC_LOGIN_MAIL_FOLDERS"] = folders
-    return env
 
 
 def magic_link_login(site: str, *, dry_run: bool = False) -> int:

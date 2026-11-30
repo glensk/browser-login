@@ -250,15 +250,49 @@ def claude_account_email() -> str | None:
     return email.strip().lower()
 
 
+@contextlib.contextmanager
+def env_set(**values: str) -> Iterator[None]:
+    """Set environment variables for the child processes of the block."""
+    old = {k: os.environ.get(k) for k in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def magic_link_env(site: str) -> dict[str, str]:
+    """The environment `browser.py login` needs for `site`'s magic link: the
+    account's e-mail and its mailbox (himalaya account + folders,
+    `MAGIC_LINK_MAILBOX`)."""
+    if site in CONSOLE_ACCOUNTS:
+        env = {"CONSOLE_LOGIN_EMAIL": CONSOLE_ACCOUNTS[site]}
+    else:
+        env = {"ANTHROPIC_LOGIN_EMAIL": CLAUDE_ACCOUNTS[site]}
+    account, folders = MAGIC_LINK_MAILBOX.get(site, ("", ""))
+    if account:
+        env["ANTHROPIC_LOGIN_HIMALAYA_ACCOUNT"] = account
+    if folders:
+        env["ANTHROPIC_LOGIN_MAIL_FOLDERS"] = folders
+    return env
+
+
 def claude_login_by_hand(site: str) -> None:
     """Log the shown window into `site`'s claude.ai account (inside
     `guided_window`): `browser.py login anthropic -e EMAIL` opens its own tab,
-    brings it to the front under the headed lease, waits (≤ 15 min) until
-    claude.ai says the account is EMAIL, and closes the tab again (tp#845)."""
+    brings it to the front under the headed lease, reads the login link
+    claude.ai mails to EMAIL from the account's mailbox (`magic_link_env`,
+    tp#2717) or else waits (≤ 15 min) until claude.ai says the account is
+    EMAIL, and closes the tab again (tp#845)."""
     want = CLAUDE_ACCOUNTS[site].lower()
     print(
-        f"👤 In the Chromium window: log in to claude.ai as {want} (email code). "
-        f"Waiting up to {CLAUDE_LOGIN_WAIT_S // 60} min …"
+        f"👤 In the Chromium window: log in to claude.ai as {want} (the login link "
+        f"claude.ai mails you). Waiting up to {CLAUDE_LOGIN_WAIT_S // 60} min …"
     )
     # Guided: browser.py bounds the wait itself (CLAUDE_LOGIN_WAIT_S) — no limit.
-    run_browser("login", "anthropic", "-e", want, timeout_s=None)
+    with env_set(**magic_link_env(site)):
+        run_browser("login", "anthropic", "-e", want, timeout_s=None)

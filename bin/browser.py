@@ -10148,8 +10148,8 @@ def _claude_wait_for_login(page, timeout_s: int = 300) -> bool:
         elapsed = time.monotonic() - start
         if elapsed - last_beat >= 30:
             print(
-                f"  …waiting for you to finish the email-code login in the shared "
-                f"browser window ({int(elapsed)}s elapsed)…",
+                f"  …waiting for you to open the login link claude.ai mailed you "
+                f"in the shared browser window ({int(elapsed)}s elapsed)…",
                 file=sys.stderr,
             )
             last_beat = elapsed
@@ -10271,6 +10271,12 @@ def _mask_email(email: str) -> str:
     return f"…@{domain}" if domain else "another account"
 
 
+def _expect_auto_email() -> str:
+    """$ANTHROPIC_LOGIN_EMAIL (lower-cased, '' when unset) — read at call time,
+    because agent-login.py sets it for the account's guided login only."""
+    return (os.environ.get("ANTHROPIC_LOGIN_EMAIL") or "").strip().lower()
+
+
 def _claude_account(page) -> str:
     """The email of the claude.ai account the owned tab is logged into, or ''."""
     from playwright.sync_api import Error as PlaywrightError
@@ -10283,15 +10289,18 @@ def _claude_account(page) -> str:
 
 
 def _anthropic_login_expect(port: int, expect: str) -> int:
-    """`login anthropic -e EMAIL`: assisted only, until the account is EMAIL.
+    """`login anthropic -e EMAIL`: guided, until the account is EMAIL.
 
     The guided login of a claude.ai account in its own browser instance
     (agent-login.py's private account): needs the headed lease
-    (`_guided_login_allowed`, else exit 4), never the magic-link auto path.
-    An owned tab on the login page, brought to the front, EMAIL pre-filled;
-    every EXPECT_ACCOUNT_POLL_S ``/api/account`` is asked IN THAT TAB, for
-    at most EXPECT_ACCOUNT_WAIT_S. Exit 0 once it is EMAIL, 2 when another
-    account logged in (named by its domain only), 1 on timeout.
+    (`_guided_login_allowed`, else exit 4). An owned tab on the login page,
+    brought to the front. When $ANTHROPIC_LOGIN_EMAIL is EMAIL and himalaya
+    resolves, the magic link is read from the mailbox first (tp#2717:
+    `_claude_auto_login` with its guards, done once it is EMAIL's session);
+    otherwise, or when that does not finish, EMAIL is pre-filled (never sent
+    twice) and every EXPECT_ACCOUNT_POLL_S ``/api/account`` is asked IN THAT
+    TAB, for at most EXPECT_ACCOUNT_WAIT_S. Exit 0 once it is EMAIL, 2 when
+    another account logged in (named by its domain only), 1 on timeout.
     """
     want = expect.strip().lower()
     if not _guided_login_allowed(port, "anthropic", "claude.ai"):
@@ -10314,11 +10323,27 @@ def _anthropic_expect_owned(port: int, page, want: str) -> int:
         _bring_to_front(page, "login anthropic", port)
     deadline = time.monotonic() + EXPECT_ACCOUNT_WAIT_S
     current = _claude_account(page)
-    if not current:
+    himalaya = _himalaya_bin()
+    if not current and himalaya and _expect_auto_email() == want:
+        print(f"Automatic login for {want} (magic-link via himalaya)…", file=sys.stderr)
+        result = _claude_auto_login(
+            page, want, himalaya, logged_in=lambda p: _claude_account(p) == want
+        )
+        if result == "ok":
+            print(f"✓ Logged into Claude (claude.ai) as {want}.")
+            _record_login_event("anthropic", "auto")
+            return 0
+        current = _claude_account(page)
+        if not current and result == "not_submitted":
+            _claude_fill_email_and_continue(page, want)
+        print("  Automatic login didn't complete — waiting for you.", file=sys.stderr)
+    elif not current:
         _claude_fill_email_and_continue(page, want)
+    if not current:
         print(
-            f"👤 In the Chromium window: log in to claude.ai as {want} (email "
-            f"code). Waiting up to {int(EXPECT_ACCOUNT_WAIT_S) // 60} min …",
+            f"👤 In the Chromium window: log in to claude.ai as {want} (the login "
+            f"link claude.ai mails you). Waiting up to "
+            f"{int(EXPECT_ACCOUNT_WAIT_S) // 60} min …",
             file=sys.stderr,
         )
     while True:
