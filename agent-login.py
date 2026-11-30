@@ -134,6 +134,7 @@ from agent_login_claude import (  # noqa: E402
     CONSOLE_ACCOUNTS,
     MAGIC_LINK_MAILBOX,
     SITE_INSTANCE,
+    InstanceSession,
     browser_site,
     claude_account_email,
     claude_login_by_hand,
@@ -2434,15 +2435,17 @@ def _test_site(site: str) -> int:
 
 
 @contextlib.contextmanager
-def site_session(site: str) -> Iterator[None]:
+def site_session(site: str) -> Iterator[InstanceSession]:
     """Every browser.py call inside runs in `site`'s browser instance: its
     static one (claude.ai private) or its broker item's role instance
     (WS5, from the last `sites` snapshot: `configured_instance`), started and
     stopped like `instance_session`. A stale snapshot is safe: browser.py
-    itself refuses an item outside its instance."""
+    itself refuses an item outside its instance. Yields the
+    `InstanceSession`: `up` is False for a named instance that was down and
+    did not start (e.g. `browser.py up` refused from launchd, tp#1663)."""
     inst = configured_instance(site)
     with instance_session(inst) as sess:
-        yield
+        yield sess
     for problem in sess.problems:
         print(f"⚠️ {problem}")
 
@@ -2633,7 +2636,16 @@ def assisted_check(site: str) -> tuple[bool | None, str]:
 def assisted_probe(site: str) -> tuple[bool | None, str, dict | None]:
     """`assisted_check` plus browser.py's result record (a tri-state site's
     ``server`` / ``proof`` / ``cookie_days_left``), None when there is none."""
-    with site_session(site):
+    with site_session(site) as sess:
+        if not sess.up:
+            # tp#2717: nothing to ask — "cannot tell", never "logged out".
+            inst = configured_instance(site)
+            return (
+                None,
+                f"could not tell — the {inst} browser is down and could not start "
+                "(launchd context?)",
+                None,
+            )
         return _assisted_check(site)
 
 
@@ -2707,6 +2719,13 @@ def _assisted_check(  # pylint: disable=too-many-return-statements
 BUSY_RECHECK = "busy: guided login in progress — re-check later"
 
 
+def is_busy_verdict(ok: bool | None, how: str) -> bool:
+    """Is an `assisted_check` verdict a real busy (a guided login owns the
+    browser, or browser.py exited 75), not just "could not tell"? Every busy
+    `how` starts with "busy" (`guided_busy`, BUSY_RECHECK, BUSY_HOW)."""
+    return ok is None and how.startswith("busy")
+
+
 def _console_check(site: str, hint: str) -> tuple[bool | None, str]:
     """`_assisted_check` for a Claude Console account: logged in, and as the
     right account (one Console session per browser profile)."""
@@ -2729,6 +2748,8 @@ def _claude_check(site: str, hint: str) -> tuple[bool | None, str]:
     the work one the Team admin billing page."""
     email = claude_account_email()
     want = CLAUDE_ACCOUNTS[site].lower()
+    if email is None:
+        return None, "could not tell — claude.ai did not answer; re-check later"
     if not email:
         return False, f"NOT logged in to claude.ai — {hint}"
     if email != want:
@@ -2759,6 +2780,10 @@ def assisted_login(site: str, force: bool = False) -> int:
         print(f"✅ {site}: {how} — nothing to do")
         record_check(site, True, how)
         return 0
+    if is_busy_verdict(ok, how):
+        print(f"⏸  {site}: {how}")
+        return BUSY_RC
+    # Any other "could not tell" (tp#2717): go on with the login.
     if "one claude.ai session per browser profile" in how:
         # Logging in here would replace the other account's session.
         print(f"❌ {site}: {how}; log that account out first (claude.ai → Log out)")
@@ -6221,9 +6246,10 @@ def magic_link_login(site: str, *, dry_run: bool = False) -> int:
         print(f"✅ {site}: {how} — nothing to do")
         record_check(site, True, how)
         return 0
-    if ok is None:
+    if is_busy_verdict(ok, how):
         print(f"⏸  {site}: {how}")
         return BUSY_RC
+    # Any other "could not tell" (tp#2717): go on with the login.
     if "one claude.ai session per browser profile" in how:
         print(f"❌ {site}: {how}")
         return 2

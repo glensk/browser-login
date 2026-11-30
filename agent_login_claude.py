@@ -29,9 +29,13 @@ CLAUDE_ACCOUNTS = {
         "ANTHROPIC_PRIVATE_EMAIL", "albert.glensk@gmail.com"
     ),
 }
+# claude.ai's account endpoint, asked from a fresh claude.ai tab (tp#2717, the
+# same tri-state as `_CONSOLE_ACCOUNT_JS`): the logged-in e-mail, "" when the
+# endpoint refuses (401/403 = logged out), "?" when it cannot tell (any other
+# answer, a fetch error). Only that string leaves the page.
 _CLAUDE_ACCOUNT_JS = (
-    'fetch("/api/account").then(r => r.ok ? r.json() : {})'
-    ".then(a => a.email_address || '')"
+    'fetch("/api/account").then(r => r.ok ? r.json().then(a => a.email_address || "?")'
+    ' : (r.status === 401 || r.status === 403 ? "" : "?")).catch(() => "?")'
 )
 
 
@@ -111,7 +115,9 @@ def instance_users() -> tuple[str, str] | None:
 class InstanceSession:
     """What `instance_session` yields: is the instance up, and what went
     wrong around it (a failed stop, an unreadable client list) — for the
-    caller's failure list and mail."""
+    caller's failure list and mail. `up` is False only for a named instance
+    that was down and did not start (e.g. `browser.py up` refused from a
+    launchd context, tp#1663) — its checks cannot tell anything (tp#2717)."""
 
     up: bool = True
     problems: list[str] = field(default_factory=list)
@@ -212,12 +218,14 @@ def console_account_email() -> str | None:
 
 
 def claude_account_email() -> str | None:
-    """Email of the claude.ai account the shared Chromium is logged into, or None.
+    """The claude.ai account the CURRENT browser instance is logged into: its
+    e-mail (lower case), "" when claude.ai says logged out (401/403), None when
+    it cannot be told (tp#2717): exit != 0 (incl. 75 busy), a killed run, a
+    last stdout line that is not a JSON string, or the page's "?".
 
     Asked in a fresh tab of its own (`browser.py eval-fresh`, tp#845): it is
     created, loaded, evaluated and closed inside that one run — no tab picked
-    by URL, none left behind. None on any failure: exit != 0 (incl. 75 busy),
-    a killed run, or a last stdout line that is not a JSON string.
+    by URL, none left behind.
     """
     run = run_browser(
         "eval-fresh",
@@ -237,9 +245,9 @@ def claude_account_email() -> str | None:
         email = json.loads(lines[-1])
     except ValueError:
         return None
-    if not isinstance(email, str):
+    if not isinstance(email, str) or email == "?":
         return None
-    return email.strip().lower() or None
+    return email.strip().lower()
 
 
 def claude_login_by_hand(site: str) -> None:

@@ -1,8 +1,11 @@
 """Status logic of agent-login.py (no broker, no network)."""
 
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.util
 import json
 import os
@@ -928,7 +931,8 @@ class _Recorder:
     [
         ((0, '"Albert.Glensk@EPFL.ch"\n'), "albert.glensk@epfl.ch"),
         ((0, '✓ something\n"a@b.c"\n'), "a@b.c"),  # last line decides
-        ((0, '""\n'), None),  # logged out
+        ((0, '""\n'), ""),  # logged out (401/403)
+        ((0, '"?"\n'), None),  # claude.ai could not tell
         ((0, "not json\n"), None),
         ((0, '{"email": "a@b.c"}\n'), None),  # JSON, but not a string
         ((0, ""), None),
@@ -948,6 +952,114 @@ def test_claude_account_email_uses_eval_fresh(monkeypatch, answer, want):
         assert rec.calls[1:] == [["reap-owned"]]  # the killed run's tab
     else:
         assert len(rec.calls) == 1
+
+
+def test_claude_account_js_is_tristate():
+    """tp#2717: the page answers the e-mail, "" on 401/403, "?" otherwise."""
+    js = claude._CLAUDE_ACCOUNT_JS  # pylint: disable=protected-access
+    assert js == claude._CONSOLE_ACCOUNT_JS  # pylint: disable=protected-access
+    assert "r.status === 401 || r.status === 403" in js
+    assert '.catch(() => "?")' in js
+
+
+def _no_browser(*_a, **_k):
+    raise AssertionError("no browser.py call expected")
+
+
+@pytest.mark.parametrize(
+    ("site", "email", "ok", "how"),
+    [
+        ("anthropic-private", None, None, "could not tell — claude.ai did not answer"),
+        ("anthropic", None, None, "could not tell — claude.ai did not answer"),
+        ("anthropic-private", "", False, "NOT logged in to claude.ai — hint"),
+        ("anthropic-private", "x@y.z", False, "one claude.ai session per browser"),
+        ("anthropic-private", "albert.glensk@gmail.com", True, "logged in as albert"),
+    ],
+)
+def test_claude_check_tristate(monkeypatch, site, email, ok, how):
+    """tp#2717: None = could not tell, "" = logged out, another e-mail = wrong
+    account; the private right account needs no billing call."""
+    monkeypatch.setitem(
+        claude.CLAUDE_ACCOUNTS, "anthropic-private", "albert.glensk@gmail.com"
+    )
+    monkeypatch.setattr(al, "claude_account_email", lambda: email)
+    monkeypatch.setattr(al, "_browser", _no_browser)
+    got_ok, got_how = al._claude_check(site, "hint")  # pylint: disable=protected-access
+    assert got_ok is ok
+    assert how in got_how
+    assert not al.is_busy_verdict(got_ok, got_how)
+
+
+def test_claude_check_work_billing_busy_stays_busy(monkeypatch):
+    monkeypatch.setattr(al, "claude_account_email", lambda: "a@b.c")
+    monkeypatch.setitem(claude.CLAUDE_ACCOUNTS, "anthropic", "a@b.c")
+    monkeypatch.setattr(al, "_browser", lambda *_a, **_k: jobs.BUSY_RC)
+    ok, how = al._claude_check("anthropic", "hint")  # pylint: disable=protected-access
+    assert (ok, how) == (None, al.BUSY_RECHECK)
+    assert al.is_busy_verdict(ok, how)
+
+
+def test_down_unstartable_instance_is_unknown_without_probe(monkeypatch):
+    """tp#2717: a private instance that is down and does not start (launchd)
+    reads "could not tell", and nothing is asked."""
+    calls: list[tuple] = []
+
+    def fake_browser(*args, **_kw):
+        calls.append(args)
+        return 1  # `up` refused
+
+    monkeypatch.setattr(claude, "browser_mode", lambda: None)
+    monkeypatch.setattr(claude, "_browser", fake_browser)
+    monkeypatch.setattr(claude, "UP_SETTLE_S", 0.0)
+    monkeypatch.setattr(claude, "UP_POLL_S", 0.0)
+    monkeypatch.setattr(al, "_assisted_check", _no_browser)
+    monkeypatch.setattr(al, "claude_account_email", _no_browser)
+    monkeypatch.delenv("CLAUDE_BROWSER_INSTANCE", raising=False)
+    ok, how, res = al.assisted_probe("anthropic-private")
+    assert ok is None and res is None
+    assert how == (
+        "could not tell — the private browser is down and could not start "
+        "(launchd context?)"
+    )
+    assert not al.is_busy_verdict(ok, how)
+    assert calls == [("up",)]  # never `down`: it did not start
+
+
+@pytest.mark.parametrize(
+    ("first", "want_login"),
+    [
+        ((None, "could not tell — claude.ai did not answer; re-check later"), True),
+        ((None, "could not tell — the private browser is down …"), True),
+        ((None, al.BUSY_RECHECK), False),
+        ((None, "busy: guided login for notion — re-check later"), False),
+    ],
+)
+def test_magic_link_login_goes_on_unless_busy(monkeypatch, first, want_login):
+    """tp#2717: only a real busy stops `-L` (75); "could not tell" logs in."""
+    answers = [first, (True, "logged in as albert.glensk@gmail.com")]
+    logins: list[tuple] = []
+    monkeypatch.setattr(al, "assisted_check", lambda _s: answers.pop(0))
+    monkeypatch.setattr(al, "site_session", lambda _s: contextlib.nullcontext())
+    monkeypatch.setattr(al, "record_check", lambda *_a, **_k: None)
+
+    def fake_browser(*args, **_kw) -> int:
+        logins.append(args)
+        return 0
+
+    monkeypatch.setattr(al, "_browser", fake_browser)
+    rc = al.magic_link_login("anthropic-private")
+    if want_login:
+        assert rc == 0
+        assert logins == [("login", "anthropic")]
+    else:
+        assert rc == jobs.BUSY_RC
+        assert not logins
+
+
+def test_assisted_login_stops_on_busy(monkeypatch):
+    monkeypatch.setattr(al, "assisted_check", lambda _s: (None, al.BUSY_RECHECK))
+    monkeypatch.setattr(al, "site_session", _no_browser)
+    assert al.assisted_login("anthropic-private") == jobs.BUSY_RC
 
 
 def test_claude_login_by_hand_is_login_anthropic_expect(monkeypatch):
