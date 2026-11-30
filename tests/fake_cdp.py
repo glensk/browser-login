@@ -47,6 +47,9 @@ class FakeTarget:
     opener: str | None = None
     # ``attached`` in ``Target.getTargets`` (another CDP client on it; tp#1109).
     attached: bool = False
+    # ``browserContextId``; None omits it (a zombie service worker whose
+    # context was disposed — Playwright's attach asserts on it).
+    context: str | None = "CTX"
 
 
 def _ws_accept(key: str) -> str:
@@ -193,8 +196,9 @@ class FakeCdp:
             "url": t.url,
             "attached": t.attached,
             "canAccessOpener": False,
-            "browserContextId": "CTX",
         }
+        if t.context is not None:
+            out["browserContextId"] = t.context
         if t.opener:
             out["openerId"] = t.opener
         return out
@@ -359,19 +363,21 @@ class FakeCdp:
 
     @staticmethod
     def _attached_event(t: FakeTarget, n: int) -> dict:
+        info = {
+            "targetId": t.tid,
+            "type": t.type,
+            "title": t.title,
+            "url": t.url,
+            "attached": True,
+            "canAccessOpener": False,
+        }
+        if t.context is not None:
+            info["browserContextId"] = t.context
         return {
             "method": "Target.attachedToTarget",
             "params": {
                 "sessionId": f"S{n}",
-                "targetInfo": {
-                    "targetId": t.tid,
-                    "type": "page",
-                    "title": t.title,
-                    "url": t.url,
-                    "attached": True,
-                    "canAccessOpener": False,
-                    "browserContextId": "CTX",
-                },
+                "targetInfo": info,
                 "waitingForDebugger": True,
             },
         }

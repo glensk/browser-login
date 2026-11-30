@@ -282,9 +282,10 @@ LOGIN_TIMEOUT_S = _env_seconds(
 )
 # `logged-in SITE`: two attaches and one background page at most.
 LOGGED_IN_TIMEOUT_S = 120.0
-# One background page (`_background_page_run`): raw create 5 + attach
-# (CONNECT_TIMEOUT_S) + goto 15 + load 10 + its check ≈ 10 + raw close 5.
-BG_PAGE_STEP_S = CONNECT_TIMEOUT_S + 60.0
+# One background page (`_background_page_run`): raw create 30
+# (OWNED_CREATE_BUDGET_S) + attach (CONNECT_TIMEOUT_S) + goto 15 + load 10 +
+# its check ≈ 10 + raw close 5.
+BG_PAGE_STEP_S = CONNECT_TIMEOUT_S + 85.0
 # What a fired deadline (and a login's final cleanup) may spend closing the
 # tabs the command owns, all of them together.
 DEADLINE_CLEANUP_S = 15.0
@@ -6169,6 +6170,230 @@ def cmd_down(port: int, force: bool = False, force_maintenance: bool = False) ->
     return 0
 
 
+# ---------------------------------------------------------------------------
+# Context-less targets: a filtering relay in front of Playwright's attach
+# ---------------------------------------------------------------------------
+# Playwright's CRBrowser asserts that every auto-attached target except the
+# browser itself carries a ``browserContextId``. A target without one kills the
+# Playwright driver ("Connection closed while reading from the driver") on
+# EVERY attach until the browser restarts. Seen live (Chrome 156, Playwright
+# 1.62): a zombie ``service_worker`` whose browser context had been disposed
+# under it — it answers no CDP command, and ``Target.closeTarget`` reports
+# success but leaves it listed. `_connect` therefore reads ``Target.getTargets``
+# first and, when such a target exists, attaches through `_CdpAttachRelay`: a
+# 127.0.0.1 websocket relay that hides the target's browser-level
+# ``Target.attachedToTarget`` from Playwright and detaches that session itself.
+# Every other message passes through unchanged.
+
+# How long `_contextless_targets` may take; on expiry the attach goes direct.
+CONTEXTLESS_CHECK_BUDGET_S = 3.0
+# Command ids the relay sends upstream on its own (Playwright counts up from 1).
+RELAY_ID_BASE = 2_000_000_000
+
+
+def _is_contextless(info: object) -> bool:
+    """A ``TargetInfo`` Playwright's attach would assert on: not the browser,
+    no ``browserContextId``."""
+    return (
+        isinstance(info, dict)
+        and info.get("type") != "browser"
+        and not info.get("browserContextId")
+    )
+
+
+def _contextless_targets(
+    port: int, budget_s: float = CONTEXTLESS_CHECK_BUDGET_S
+) -> list[dict]:
+    """The targets without a browser context (``Target.getTargets``); ``[]``
+    when there are none or the list cannot be read in `budget_s`."""
+    ws_url = _browser_ws_url(port, timeout=min(2.0, budget_s))
+    if ws_url is None:
+        return []
+    res = _cdp_ws_call(ws_url, "Target.getTargets", {}, budget_s)
+    infos = (res.result or {}).get("targetInfos") if res.status == "ok" else None
+    return [t for t in infos if _is_contextless(t)] if isinstance(infos, list) else []
+
+
+class _RelayFilter:
+    """One relayed connection's state: which browser→client messages Playwright
+    must not see, and the detach commands the relay sends in their place."""
+
+    def __init__(self) -> None:
+        self.dropped: set[str] = set()  # session ids of hidden targets
+        self.skipped: list[str] = []  # their target ids, for tests and logs
+        self._next_id = RELAY_ID_BASE
+        self._own_ids: set[int] = set()
+
+    def _needs_parse(self, raw: str) -> bool:
+        if '"Target.attachedToTarget"' in raw:
+            return True
+        if any(str(i) in raw for i in self._own_ids):
+            return True
+        return any(sid in raw for sid in self.dropped)
+
+    def from_browser(self, raw: str | bytes) -> tuple[bool, str | None]:
+        """``(forward, command)``: whether `raw` goes on to Playwright, and a
+        command (JSON text) the relay must send to the browser, or None."""
+        if isinstance(raw, bytes) or not self._needs_parse(raw):
+            return True, None
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            msg = None
+        if not isinstance(msg, dict):
+            return True, None
+        raw_params = msg.get("params")
+        params: dict = raw_params if isinstance(raw_params, dict) else {}
+        if self._swallowed(msg, params.get("sessionId")):
+            return False, None
+        command = self._hide_contextless_attach(msg, params)
+        return command is None, command
+
+    def _swallowed(self, msg: dict, sid: object) -> bool:
+        """The reply to our own detach, anything from inside a hidden session,
+        or a hidden session's ``Target.detachedFromTarget``."""
+        if msg.get("id") in self._own_ids:
+            self._own_ids.discard(msg["id"])
+            return True
+        if msg.get("sessionId") in self.dropped:
+            return True
+        if msg.get("method") == "Target.detachedFromTarget" and sid in self.dropped:
+            self.dropped.discard(str(sid))
+            return True
+        return False
+
+    def _hide_contextless_attach(self, msg: dict, params: dict) -> str | None:
+        """The detach command (JSON) when `msg` is the browser session's own
+        ``Target.attachedToTarget`` of a context-less target (then hidden),
+        else None."""
+        sid = params.get("sessionId")
+        if (
+            msg.get("method") != "Target.attachedToTarget"
+            or "sessionId" in msg  # a page session's child, not the browser's
+            or not isinstance(sid, str)
+            or not _is_contextless(params.get("targetInfo"))
+        ):
+            return None
+        self.dropped.add(sid)
+        self.skipped.append(str(params["targetInfo"].get("targetId", "")))
+        self._next_id += 1
+        self._own_ids.add(self._next_id)
+        detach = {
+            "id": self._next_id,
+            "method": "Target.detachFromTarget",
+            "params": {"sessionId": sid},
+        }
+        return json.dumps(detach)
+
+
+class _CdpAttachRelay:
+    """A 127.0.0.1 websocket server relaying to the browser endpoint
+    `upstream`, through one `_RelayFilter` per connection. ``ws_url`` is what
+    Playwright connects to instead. Daemon threads only; `close` stops it."""
+
+    def __init__(self, upstream: str) -> None:
+        from websockets.sync.server import serve
+
+        self.upstream = upstream
+        self.filters: list[_RelayFilter] = []
+        self.server = serve(
+            self._handle,
+            "127.0.0.1",
+            0,
+            compression=None,
+            max_size=None,  # a CDP command or reply can be big
+            ping_interval=None,
+        )
+        port = self.server.socket.getsockname()[1]
+        path = urllib.parse.urlsplit(upstream).path
+        self.ws_url = f"ws://127.0.0.1:{port}{path}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        with contextlib.suppress(Exception):
+            self.server.shutdown()
+
+    def _handle(self, client: Any) -> None:
+        from websockets.exceptions import ConnectionClosed
+        from websockets.sync.client import connect as ws_connect
+
+        try:
+            upstream = ws_connect(
+                self.upstream,
+                open_timeout=10.0,
+                proxy=None,  # 127.0.0.1 only — never route through $ALL_PROXY
+                compression=None,
+                max_size=None,
+                ping_interval=None,
+                user_agent_header=None,
+                origin=None,  # no --remote-allow-origins (tp#836)
+            )
+        except Exception:  # pylint: disable=broad-exception-caught
+            return  # the client sees its connection close
+        filt = _RelayFilter()
+        self.filters.append(filt)
+        lock = threading.Lock()
+
+        def to_browser(raw: str | bytes) -> None:
+            with lock:
+                upstream.send(raw)
+
+        def pump_down() -> None:
+            try:
+                for raw in upstream:
+                    forward, command = filt.from_browser(raw)
+                    if command is not None:
+                        to_browser(command)
+                    if forward:
+                        client.send(raw)
+            except ConnectionClosed:
+                pass
+            finally:
+                client.close()
+
+        down = threading.Thread(target=pump_down, daemon=True)
+        down.start()
+        try:
+            for raw in client:
+                to_browser(raw)
+        except ConnectionClosed:
+            pass
+        finally:
+            upstream.close()
+            down.join(timeout=CDP_WS_CLOSE_TIMEOUT_S)
+
+
+# One relay per browser endpoint and process (`_connect` may run repeatedly).
+_ATTACH_RELAYS: dict[str, _CdpAttachRelay] = {}
+
+
+def _attach_endpoint(port: int) -> str:
+    """What Playwright attaches to: the browser's CDP HTTP endpoint, or — while
+    a target without a browser context exists — a `_CdpAttachRelay` in front
+    of its websocket, with one ⚠ line on stderr (once per process and
+    endpoint) naming the hidden targets."""
+    direct = f"http://127.0.0.1:{port}"
+    zombies = _contextless_targets(port)
+    ws_url = _browser_ws_url(port) if zombies else None
+    if ws_url is None:
+        return direct
+    relay = _ATTACH_RELAYS.get(ws_url)
+    if relay is not None:
+        return relay.ws_url
+    relay = _ATTACH_RELAYS[ws_url] = _CdpAttachRelay(ws_url)
+    atexit.register(relay.close)
+    names = "; ".join(
+        f"{t.get('type')} {_target_label(t.get('url'), t.get('title'), t.get('targetId'))}"
+        for t in zombies[:3]
+    )
+    print(
+        f"⚠ attach: hiding {len(zombies)} target(s) without a browser context "
+        f"from Playwright ({names}); a browser restart clears them.",
+        file=sys.stderr,
+    )
+    return relay.ws_url
+
+
 def _connect(port: int, purpose: str = ""):
     """Connect Playwright to the shared browser over CDP. Returns (pw, browser).
 
@@ -6193,13 +6418,15 @@ def _connect(port: int, purpose: str = ""):
         )
     _ensure_page_target(port)  # zero tabs => connect_over_cdp dies (tp#317)
     atexit.register(_registry_register("browser.py", purpose or _purpose(), port))
+    # 127.0.0.1, not localhost — see _cdp_get (avoids the IPv6 ::1 stall).
+    # A relay instead while a context-less target would kill the driver.
+    endpoint = _attach_endpoint(port)
     pw = sync_playwright().start()
     try:
-        # 127.0.0.1, not localhost — see _cdp_get (avoids the IPv6 ::1 stall).
         # The explicit timeout replaces Playwright's 180 s launch default: one
         # tab whose renderer answers no CDP command stalls the attach (tp#693).
         browser = pw.chromium.connect_over_cdp(
-            f"http://127.0.0.1:{port}", timeout=CONNECT_TIMEOUT_S * 1000
+            endpoint, timeout=CONNECT_TIMEOUT_S * 1000
         )
     except PlaywrightTimeoutError:
         _stop_playwright_bounded(pw)
@@ -13047,8 +13274,11 @@ def _is_owned_marker(url: object) -> bool:
 OWNED_MARKER_V2_RE = re.compile(r"p([1-9][0-9]{0,9})-([0-9a-f]{12})-[0-9a-f]{16}")
 OWNED_MARKER_LEGACY_RE = re.compile(r"[0-9a-f]{32}")
 # `_create_owned_target`: the createTarget reply budget, then how long a lost
-# reply's tab is looked for by its marker before the entry is dropped.
-OWNED_CREATE_BUDGET_S = 5.0
+# reply's tab is looked for by its marker before the entry is dropped. A
+# headless tab gets its own window (`_cdp_create_background_target`), and a
+# window brings its WebUI toolbar targets: measured 11-25 s under a load
+# average of ~30 (2026-11-30), so 5 s failed every `open -N` and owned tab.
+OWNED_CREATE_BUDGET_S = 30.0
 OWNED_CREATE_POLL_S = 5.0
 # This process's own start time, per pid (a forked child reads its own).
 _SELF_LSTART: dict[int, str | None] = {}

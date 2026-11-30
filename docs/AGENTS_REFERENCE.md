@@ -223,7 +223,11 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   lease), never
   close the last page (a blank keep-alive first, tp#317), and run over raw CDP
   under one deadline. `open -N` and `eval -T` are raw CDP too (no Playwright
-  attach).
+  attach). A target without a `browserContextId` (a zombie service worker of a
+  disposed context) kills Playwright's driver on attach: `_connect` checks
+  `Target.getTargets` first and then attaches through `_CdpAttachRelay`
+  (127.0.0.1, hides only that browser-level `Target.attachedToTarget` and
+  detaches its session), so no restart is needed for it.
 - **Every unattended `login`/`logged-in` runs under a `LoginDeadline`**
   (tp#843): armed at the top of `cmd_login`/`cmd_logged_in` unless the process
   owns a live maintenance record (`_maint_owner()` — guided logins are never
