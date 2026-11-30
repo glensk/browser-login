@@ -9269,6 +9269,73 @@ def _claude_billing_sentinel(page) -> bool:
         return False
 
 
+# claude.ai's own account endpoint, asked from a claude.ai page (5 s abort):
+# 200 with an e-mail = a session, 401/403 = logged out, anything else (a
+# redirect, an error page, a challenge, a timeout) = unknown. Only the enum
+# leaves the page, never the e-mail (tp#2717 B3, modelled on CONSOLE_ACCOUNT_JS).
+CLAUDE_SESSION_JS = r"""async () => {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 5000);
+  try {
+    const r = await fetch("/api/account", { credentials: "include",
+      redirect: "manual", signal: ctl.signal });
+    if (r.status === 401 || r.status === 403) return "logged_out";
+    if (r.status !== 200) return "unknown";
+    const j = await r.json();
+    return j && typeof j.email_address === "string" && j.email_address
+      ? "session" : "unknown";
+  } catch (err) { return "unknown"; } finally { clearTimeout(timer); }
+}"""
+# How long the private session proof polls before it says "not confirmed".
+CLAUDE_SESSION_WAIT_S = 15.0
+
+
+def _claude_private_session(page) -> bool:
+    """The private instance's claude.ai proof (tp#2717 B3): a private account
+    has no Team admin billing page, so the session itself is the proof.
+
+    Loads ``CLAUDE_HOME_URL`` unless the page already sits on claude.ai past
+    ``/magic-link`` (a passive login watch is not navigated away), then polls
+    ``CLAUDE_SESSION_JS`` for up to ``CLAUDE_SESSION_WAIT_S``: ``session`` =
+    True; a ``/login``/``/logout`` URL, or ``logged_out`` that no persisting
+    Cloudflare challenge explains, = False; never confirmed = False (fail
+    closed). Never opens the billing page."""
+    from playwright.sync_api import Error as PlaywrightError
+
+    try:
+        url = page.url
+    except PlaywrightError:
+        url = ""
+    on_app = (
+        urllib.parse.urlparse(url).hostname == "claude.ai" and "/magic-link" not in url
+    )
+    if not on_app:
+        try:
+            page.goto(CLAUDE_HOME_URL, wait_until="domcontentloaded")
+        except PlaywrightError:
+            return False
+    deadline = time.monotonic() + CLAUDE_SESSION_WAIT_S
+    for _ in range(30):
+        try:
+            page.wait_for_timeout(500)
+            url = page.url
+        except PlaywrightError:
+            return False
+        if "/login" in url or "/logout" in url:
+            return False  # definitive: bounced to the login surface
+        try:
+            got = page.evaluate(CLAUDE_SESSION_JS)
+        except PlaywrightError:
+            got = "unknown"
+        if got == "session":
+            return True
+        if got == "logged_out" and not _challenge_persists(page):
+            return False
+        if time.monotonic() >= deadline:
+            break
+    return False  # never confirmed — treat as not logged in (fail closed)
+
+
 def _claude_logged_in(page) -> bool:
     """ACTIVE check: navigate to the billing admin page and confirm we land there
     logged in (per O3 — reaching the SDSC admin/billing surface, not just "not
@@ -9276,11 +9343,18 @@ def _claude_logged_in(page) -> bool:
     the billing route + sentinel within ~15 s means not confirmed (wrong org /
     no admin rights / SPA never settled).
 
+    In the ``private`` instance only (tp#2717 B3) the proof is the session
+    itself (`_claude_private_session`, ``/api/account``): a private account has
+    no Team admin billing page. Every other instance (default, ``admin``,
+    ``alt``) keeps the billing proof unchanged.
+
     POLLED, not a one-shot: the billing SPA renders its invoice rows well after
     domcontentloaded, and the old fixed 2.5 s wait raced that render — a cold
     SPA load intermittently produced FALSE NEGATIVES ("Not logged into Claude"
     while the profile session was fine, observed 2026-08-19 blocking
     anthropic-api.py --team-remove)."""
+    if INSTANCE == "private":
+        return _claude_private_session(page)
     from playwright.sync_api import Error as PlaywrightError
 
     try:
@@ -10047,7 +10121,8 @@ def _claude_auto_login(  # pylint: disable=too-many-locals,too-many-statements
             break
         page.wait_for_timeout(1000)
     page.wait_for_timeout(1500)  # settle the app shell
-    for _ in range(3):  # billing surface can be slow to settle after sign-in
+    # billing surface (private instance: the session) can be slow to settle
+    for _ in range(3):
         if (logged_in or _claude_logged_in)(page):
             return "ok"
         page.wait_for_timeout(2000)
@@ -10057,7 +10132,8 @@ def _claude_auto_login(  # pylint: disable=too-many-locals,too-many-statements
 def _claude_wait_for_login(page, timeout_s: int = 300) -> bool:
     """PASSIVE poll (per O4): watch the login tab WITHOUT navigating it (so we
     don't interrupt you mid-code-entry). Once the SPA leaves /login for the
-    claude.ai app, confirm once with an ACTIVE billing check. Heartbeats to
+    claude.ai app, confirm once with an ACTIVE check (`_claude_logged_in`:
+    billing, or the session proof in the private instance). Heartbeats to
     stderr; gives up after timeout_s."""
     start = time.monotonic()
     last_beat = 0.0
@@ -10283,7 +10359,9 @@ def _logged_in_page_check(port: int, check: Callable[[Any], bool]) -> bool:
 
 
 def cmd_anthropic_logged_in(port: int) -> int:
-    """Exit 0 if claude.ai is logged in (billing surface reachable), else 2."""
+    """Exit 0 if claude.ai is logged in, else 2: the Team admin billing surface
+    is reachable, or in the ``private`` instance the session proof
+    (`_claude_private_session`, tp#2717 B3) holds."""
     if _logged_in_page_check(port, _claude_logged_in):
         print("✓ Logged into Claude (claude.ai).")
         return 0
@@ -21404,7 +21482,10 @@ def _sites() -> list[Site]:
         Site(
             name="anthropic",
             aliases=("claude", "claude.ai", "claude-ai"),
-            blurb="claude.ai Team admin (assisted email-code login; no token)",
+            blurb=(
+                "claude.ai Team admin (assisted email-code login; no token; "
+                "logged-in = billing page, private instance: session)"
+            ),
             login=cmd_anthropic_login,
             logged_in=cmd_anthropic_logged_in,
         ),
