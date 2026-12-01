@@ -8242,6 +8242,7 @@ def cmd_doctor(port: int) -> int:
     _doctor_launch_context(log, port)
     _doctor_coordination(log, port)
     _doctor_owned_ledgers(log)
+    _doctor_reap_idle_stamp(log)
     _doctor_access_team(log, port)
     _doctor_cookie_canary(log, port)
     _doctor_access_sweep(log)
@@ -14663,6 +14664,20 @@ def _doctor_owned_ledgers(log: list[str]) -> None:
         "owned-tab ledgers",
         f"{len(bad)} not live: {listing} — run `browser.py reap-owned`",
     )
+
+
+def _doctor_reap_idle_stamp(log: list[str]) -> None:
+    """Doctor's starved-reaper line (tp#3013 B3): the `reap` alarm as ⚠."""
+    alarm = _reap_idle_starved()
+    if alarm is None:
+        _doctor_add(
+            log,
+            "ok",
+            "reap-idle",
+            "not starved (a pass or the browser start within 24 h)",
+        )
+    else:
+        _doctor_add(log, "warn", "reap-idle", alarm)
 
 
 def _doctor_access_team(log: list[str], port: int) -> None:
@@ -23161,9 +23176,84 @@ def _reap_idle_coordinated(
             return BUSY_RC, None
         policy = _reap_idle_policy(mode, idle_h)
         with _interaction_lease("reap-idle", wait_s=REAP_IDLE_LEASE_WAIT_S):
-            return _reap_idle_pass(port, dry_run=False, policy=policy, max_n=max_n)
+            rc, run = _reap_idle_pass(port, dry_run=False, policy=policy, max_n=max_n)
     finally:
         _gate_release(gate)
+    if rc in (0, 1):
+        _reap_idle_stamp_write(mode, len(run.closed))
+    return rc, run
+
+
+# --- the starved-reaper alarm (tp#3013 B3) -------------------------------------------
+
+# Every completed real `reap-idle` pass (rc 0 or 1, either mode) writes this stamp;
+# a full `reap` alarms when neither it nor the browser start is fresher than this.
+REAP_IDLE_STAMP_NAME = "reap-idle.stamp"
+REAP_IDLE_STARVED_S = 24 * 3600.0
+
+
+def _reap_idle_stamp_path() -> Path:
+    return CACHE_DIR / REAP_IDLE_STAMP_NAME
+
+
+def _reap_idle_stamp_write(mode: str, closed: int) -> None:
+    """``{"ts", "mode", "closed"}`` → `<cache>/reap-idle.stamp`, atomically.
+    A write failure is a ⚠ only: the alarm it would starve is the visible part."""
+    data = {"ts": time.time(), "mode": mode, "closed": closed}
+    try:
+        _json_write_atomic(_reap_idle_stamp_path(), data)
+    except OSError as exc:
+        print(f"⚠ could not write the reap-idle stamp: {exc}", file=sys.stderr)
+
+
+def _reap_idle_stamp_read() -> dict:
+    """The stamp as a dict; ``{}`` when missing, unreadable or malformed."""
+    try:
+        data = json.loads(_reap_idle_stamp_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _browser_process_start() -> float | None:
+    """The browser's process start (epoch s): `PID_FILE`'s pid + `_proc_lstart`;
+    None when the file, the pid or the process is missing."""
+    try:
+        pid = int((CACHE_DIR / PID_FILE.name).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    if pid <= 1:
+        return None
+    return _lstart_epoch(_proc_lstart(pid))
+
+
+def _reap_idle_starved(now: float | None = None) -> str | None:
+    """The alarm line when no `reap-idle` pass completed for REAP_IDLE_STARVED_S,
+    measured from max(stamp ts, browser process start); None when fresh or when
+    neither reference is known. The caller checks the browser is up."""
+    stamp = _reap_idle_stamp_read()
+    raw = stamp.get("ts")
+    ts = (
+        float(raw)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool)
+        else None
+    )
+    refs = [r for r in (ts, _browser_process_start()) if r is not None]
+    if not refs:
+        return None
+    age = (time.time() if now is None else now) - max(refs)
+    if age <= REAP_IDLE_STARVED_S:
+        return None
+    last = stamp.get("mode") if ts is not None else None
+    _journal(
+        "reap_idle_starved",
+        age_s=round(age),
+        last_mode=str(last) if last else "never",
+    )
+    return (
+        f"reap-idle has not completed a pass for {_fmt_dur(age)} "
+        f"(last: {last or 'never'})"
+    )
 
 
 def _reap_idle_observe_gated(port: int) -> bool:
@@ -23385,8 +23475,11 @@ def _reap_step_blank(port: int, opts: ReapOpts) -> int:
 
 
 def _reap_step_idle(port: int, opts: ReapOpts) -> int:
-    """`reap-idle` for this instance, its own rules unchanged."""
-    return cmd_reap_idle(
+    """`reap-idle` for this instance, its own rules unchanged; then the
+    starved-reaper alarm (tp#3013 B3): a real full `reap` on an up browser
+    whose `reap-idle` has not completed a pass for 24 h prints ❌ (even under
+    `-q`) and fails this step. `reap -o` never runs this step."""
+    rc = cmd_reap_idle(
         port,
         dry_run=opts.dry_run,
         idle_h=opts.idle_h,
@@ -23394,6 +23487,13 @@ def _reap_step_idle(port: int, opts: ReapOpts) -> int:
         all_instances=False,
         quiet=opts.quiet,
     )
+    if opts.dry_run or not _is_up(port):
+        return rc
+    alarm = _reap_idle_starved()
+    if alarm is None:
+        return rc
+    print(f"❌ {alarm}", file=sys.stderr)
+    return 1
 
 
 def _reap_step_mcp(port: int, opts: ReapOpts) -> int:

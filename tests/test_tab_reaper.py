@@ -22,6 +22,9 @@ port with its own cache dir and stops it again.
   title / fragment changes are activity, a fresh `eval` touch spares a tab, a
   live `open` caller keeps its tab up to 24 h (dead / reused pid: not), the
   dry run reports the mode from a released probe;
+* the starved-reaper alarm (tp#3013 B3): a real pass writes `reap-idle.stamp`;
+  a full `reap` fails ❌ (even under `-q`) when neither the stamp nor the browser
+  start is fresher than 24 h, `reap -o` and dry runs never alarm, doctor ⚠;
 * `keep`: id / prefix resolution, origin canonicalisation, release;
 * `tabs -j` is origin-only unless `-f`; a tab browser.py did not open shows
   opener ``unknown``;
@@ -832,3 +835,138 @@ def test_e2e_reap_idle_closes_only_the_unpinned_tab(cache):
     finally:
         _cli(port, "down", "-f")
         srv.shutdown()
+
+
+# --- the starved-reaper stamp and alarm (tp#3013 B3) ---------------------------------
+
+
+def _write_stamp(cache: Path, age_h: float, mode: str = "shared") -> None:
+    (cache / browser.REAP_IDLE_STAMP_NAME).write_text(
+        json.dumps({"ts": time.time() - age_h * HOUR, "mode": mode, "closed": 0})
+    )
+
+
+@pytest.fixture
+def browser_started(cache, monkeypatch):
+    """`browser.pid` in the cache; set the browser's start `hours` ago."""
+    (cache / browser.PID_FILE.name).write_text("4242\n")
+
+    def started(hours: float) -> None:
+        when = time.localtime(time.time() - hours * HOUR)
+        lstart = time.strftime("%a %b %d %H:%M:%S %Y", when)
+        monkeypatch.setattr(
+            browser, "_proc_lstart", lambda pid: lstart if pid == 4242 else None
+        )
+
+    return started
+
+
+@pytest.fixture
+def starved_steps(monkeypatch):
+    """Only the idle step's alarm is real: the other steps pass, reap-idle is 75."""
+    for name in ("owned", "blank", "mcp"):
+        monkeypatch.setattr(browser, f"_reap_step_{name}", lambda port, opts: 0)
+    monkeypatch.setattr(browser, "cmd_reap_idle", lambda port, **kw: browser.BUSY_RC)
+
+
+def _starved_events(cache: Path) -> list[dict]:
+    path = cache / "journal.jsonl"
+    lines = path.read_text().splitlines() if path.exists() else []
+    return [e for e in map(json.loads, lines) if e.get("event") == "reap_idle_starved"]
+
+
+def test_stamp_written_by_a_real_pass_in_either_mode(cache, fake, shared_gate):
+    fake.add("OLD7", "https://old.example/", "old")
+    fake.add("NEW3", "https://new.example/", "new")
+    _seed(cache, {"OLD7": _hours_ago(7), "NEW3": _hours_ago(3)})
+    assert _reap(fake, quiet=True) == 0
+    stamp = json.loads((cache / browser.REAP_IDLE_STAMP_NAME).read_text())
+    assert stamp["mode"] == "shared" and stamp["closed"] == 1
+    assert time.time() - stamp["ts"] < 60
+
+
+def test_stamp_not_written_by_a_dry_run_or_a_busy_run(cache, fake, monkeypatch):
+    fake.add("A", "https://a.example/", "a")
+    fake.add("B", "https://b.example/", "b")
+    assert _reap(fake, dry_run=True) == 0
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: None)
+    assert _reap(fake) == browser.BUSY_RC
+    assert not (cache / browser.REAP_IDLE_STAMP_NAME).exists()
+
+
+def test_stamp_fresh_is_quiet(cache, fake, browser_started, capsys):
+    browser_started(72)
+    fake.add("A", "https://a.example/", "a")
+    fake.add("B", "https://b.example/", "b")
+    assert _reap(fake, quiet=True) == 0  # a real pass writes a fresh stamp
+    opts = browser.ReapOpts(quiet=True)
+    assert (
+        browser._reap_run_step("idle tabs", browser._reap_step_idle, fake.port, opts)
+        == 0
+    )
+    assert "reap-idle has not completed" not in capsys.readouterr().err
+    assert not _starved_events(cache)
+
+
+def test_stamp_25h_old_with_an_old_browser_alarms_under_quiet(
+    cache, fake, browser_started, starved_steps, capsys
+):
+    browser_started(72)
+    _write_stamp(cache, 25)
+    rc = browser._reap_this_instance(fake.port, browser.ReapOpts(quiet=True))
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "❌ reap-idle has not completed a pass for 1d1h (last: shared)" in err
+    (event,) = _starved_events(cache)
+    assert event["last_mode"] == "shared" and event["age_s"] >= 25 * HOUR - 60
+
+
+def test_stamp_missing_with_an_old_browser_alarms(
+    cache, fake, browser_started, starved_steps, capsys
+):
+    browser_started(30)
+    assert browser._reap_this_instance(fake.port, browser.ReapOpts(quiet=True)) == 1
+    assert "(last: never)" in capsys.readouterr().err
+
+
+def test_stamp_48h_old_with_a_browser_started_1h_ago_is_quiet(
+    cache, fake, browser_started, starved_steps, capsys
+):
+    browser_started(1)
+    _write_stamp(cache, 48)
+    rc = browser._reap_this_instance(fake.port, browser.ReapOpts(quiet=True))
+    assert rc == browser.BUSY_RC
+    assert "reap-idle has not completed" not in capsys.readouterr().err
+    assert not _starved_events(cache)
+
+
+def test_stamp_reap_o_and_dry_run_never_alarm(
+    cache, fake, browser_started, starved_steps, capsys
+):
+    browser_started(72)
+    _write_stamp(cache, 100)
+    opts = browser.ReapOpts(quiet=True, orphans_only=True)
+    assert browser._reap_this_instance(fake.port, opts) == 0
+    dry = browser.ReapOpts(dry_run=True)
+    assert browser._reap_this_instance(fake.port, dry) == browser.BUSY_RC
+    assert "reap-idle has not completed" not in capsys.readouterr().err
+    assert not _starved_events(cache)
+
+
+def test_stamp_unknown_browser_start_and_no_stamp_is_quiet(cache, starved_steps):
+    assert browser._reap_idle_starved() is None
+
+
+def test_stamp_doctor_reports_the_alarm_as_a_warning(cache, browser_started, capsys):
+    browser_started(72)
+    _write_stamp(cache, 30, mode="exclusive")
+    log: list[str] = []
+    browser._doctor_reap_idle_stamp(log)
+    assert log == ["warn"]
+    assert (
+        "⚠ reap-idle: reap-idle has not completed a pass for 1d6h (last: exclusive)"
+        in (capsys.readouterr().out)
+    )
+    _write_stamp(cache, 1)
+    browser._doctor_reap_idle_stamp(log)
+    assert log == ["warn", "ok"]
