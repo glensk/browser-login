@@ -533,6 +533,11 @@ def flow(quiet_tx, monkeypatch):
         return "ok", ""
 
     monkeypatch.setattr(browser, "_is_up", lambda port: True)
+    # The fake browser is "up" on a port nothing listens on: a real lsof reads
+    # "cannot verify" since tp#3013 B2, and the start-of-login reap must not
+    # probe a real port. The real verdict and maintenance transaction stay.
+    monkeypatch.setattr(browser, "_established_cdp_clients", lambda port: [])
+    monkeypatch.setattr(browser, "_target_snapshot", lambda port: [])
     monkeypatch.setattr(browser, "_guided_probe", probe)
     monkeypatch.setattr(browser, "_guided_b", path_b)
     monkeypatch.setattr(browser, "_guided_a", path_a)
@@ -904,15 +909,25 @@ def test_legacy_wrapper_is_named_instead_of_a_gate_timeout(quiet_tx):
 
 def test_down_and_switch_refuse_during_a_guided_login(cache, monkeypatch, capsys):
     _write_record(owner_nonce="d" * 32)
+
+    def _too_early():
+        pytest.fail("launch context checked before the maintenance guard")
+
+    monkeypatch.setattr(browser, "_launch_context", _too_early)
     assert browser.cmd_switch(PORT, "headless", force=True) == 75
+    err = capsys.readouterr().err
+    assert "busy: guided login for slack" in err and "-F/--force-maintenance" in err
     assert browser.cmd_down(PORT, force=True) == 75
     err = capsys.readouterr().err
     assert "busy: guided login for slack" in err and "-F/--force-maintenance" in err
+    monkeypatch.setattr(browser, "_launch_context", lambda: None)
     monkeypatch.setattr(browser, "_browser_mode", lambda port: None)
     # -F gets past the guard (then: nothing to switch on this port).
     assert browser.cmd_switch(PORT, "headless", force_maintenance=True) == 1
+    assert "Nothing to switch" in capsys.readouterr().err
     monkeypatch.setenv(browser.MAINTENANCE_ENV, "d" * 32)  # the owner itself
     assert browser.cmd_switch(PORT, "headless") == 1
+    assert "Nothing to switch" in capsys.readouterr().err
 
 
 def test_switch_and_down_parse_force_maintenance(monkeypatch):
@@ -953,6 +968,9 @@ def _revert_stubs(monkeypatch, on_switch) -> dict[str, str]:
     record), only shutdown/relaunch are stubbed — `on_switch()` runs while the
     switch holds the gate exclusively."""
     state = {"mode": "headed"}
+    # An interactive caller: these tests may run under launchd; detection is
+    # covered by tests/test_launch_context.py.
+    monkeypatch.setattr(browser, "_launch_context", lambda: None)
     monkeypatch.setattr(browser, "_browser_mode", lambda port: state["mode"])
     monkeypatch.setattr(browser, "_journal_parent_chain", lambda: [])
     monkeypatch.setattr(browser, "_unknown_clients_verdict", lambda port: None)
@@ -1032,8 +1050,6 @@ def test_lsof_fail_while_up_switch_refuses(cache, monkeypatch, capsys):
     port = _free_port()
     with _fake_client(cache, port):
         state = _revert_stubs(monkeypatch, lambda: None)
-        # An interactive caller (this test may itself run under launchd).
-        monkeypatch.setattr(browser, "_launch_context", lambda: None)
         _lsof_prints_nothing(monkeypatch, fail=PermissionError("lsof"))
         assert browser.cmd_switch(port, "headless") == 1
         err = capsys.readouterr().err
@@ -1215,6 +1231,7 @@ def test_gate_refusal_names_the_real_wait(cache, monkeypatch, capsys):
     monkeypatch.setenv(browser.MAINTENANCE_ENV, "a" * 32)  # inside the tx
     monkeypatch.setattr(browser, "_browser_mode", lambda port: "headed")
     monkeypatch.setattr(browser, "_gate_acquire", lambda kind, wait: None)
+    monkeypatch.setattr(browser, "_launch_context", lambda: None)
     rc = browser.cmd_switch(
         PORT, "headless", gate_wait_s=browser.PREFLIGHT_GATE_WAIT_S, revert=True
     )
