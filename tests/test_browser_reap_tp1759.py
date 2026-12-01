@@ -327,7 +327,7 @@ def test_dry_run_writes_nothing_and_closes_nothing(fake, cache, capsys):
 
 def test_reap_idle_skipped_75_legacy_marker_still_aged(fake, cache, monkeypatch):
     fake.add("LEG00004", _marker_url("0e" * 16))
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: None)
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: None)
     rc = browser.cmd_reap_idle(
         fake.port, dry_run=False, idle_h=None, max_n=20, all_instances=False, quiet=True
     )
@@ -457,14 +457,14 @@ def test_unknown_client_or_no_lsof_restricts_the_pass(
     fake, cache, monkeypatch, unknown
 ):
     _old_blanks(fake, cache)
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: unknown)
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: unknown)
     run = browser._blank_trim_pass(fake.port, dry_run=False)
     assert run.restricted and not run.closed and not fake.closed
 
 
 def test_blank_trim_pass_closes_the_extra_and_drops_its_state(fake, cache, monkeypatch):
     _old_blanks(fake, cache)
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: [])
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: [])
     run = browser._blank_trim_pass(fake.port, dry_run=False)
     assert fake.closed == ["B2"] and len(run.closed) == 1 and not run.failed
     targets = json.loads((cache / browser.TABSTATE_NAME).read_text())["targets"]
@@ -474,7 +474,7 @@ def test_blank_trim_pass_closes_the_extra_and_drops_its_state(fake, cache, monke
 def test_blank_trim_dry_run_closes_and_writes_nothing(fake, cache, monkeypatch):
     _old_blanks(fake, cache)
     before = (cache / browser.TABSTATE_NAME).read_text()
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: [])
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: [])
     run = browser._blank_trim_pass(fake.port, dry_run=True)
     assert len(run.would) == 1 and not fake.closed
     assert (cache / browser.TABSTATE_NAME).read_text() == before
@@ -492,7 +492,7 @@ def test_blank_trim_pass_spares_a_ledger_root_and_its_child(fake, cache, monkeyp
         ],
     }
     _write_ledger(cache, f"{os.getpid()}-abcd1234.json", rec)
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: [])
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: [])
     run = browser._blank_trim_pass(fake.port, dry_run=False)
     assert not fake.closed and not run.closed
 
@@ -500,7 +500,7 @@ def test_blank_trim_pass_spares_a_ledger_root_and_its_child(fake, cache, monkeyp
 def test_an_unreadable_ledger_trims_nothing(fake, cache, monkeypatch):
     _old_blanks(fake, cache)
     _write_ledger(cache, f"{os.getpid()}-garbage1.json", "{not json")
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: [])
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: [])
     run = browser._blank_trim_pass(fake.port, dry_run=False)
     assert run.error and not fake.closed
 
@@ -748,7 +748,7 @@ def test_reap_dry_run_persists_closes_and_kills_nothing(
 ):
     _reapable(fake, cache)
     before = (cache / browser.TABSTATE_NAME).read_text()
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: [])
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: [])
     monkeypatch.setattr(browser, "_ps_rows", lambda: _pair(100, 1, port=fake.port))
     monkeypatch.setattr(browser, "_mcp_kill_groups", lambda *a: pytest.fail("killed"))
     rc = browser._reap_this_instance(fake.port, browser.ReapOpts(dry_run=True))
@@ -762,7 +762,7 @@ def test_reap_dry_run_persists_closes_and_kills_nothing(
 
 def test_reap_real_run_closes_marker_and_extra_blank(fake, cache, monkeypatch):
     _reapable(fake, cache)
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: [])
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: [])
     monkeypatch.setattr(browser, "_ps_rows", lambda: [])
     rc = browser._reap_this_instance(fake.port, browser.ReapOpts(quiet=True))
     assert rc == 0

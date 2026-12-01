@@ -879,7 +879,7 @@ def test_clients_stops_an_orphaned_child_group(cache):
 
 
 def test_clients_marks_a_paused_client(cache, monkeypatch, capsys):
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: [])
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: [])
     paused = browser._registry_register(
         "playwright-mcp", "npx @playwright/mcp", PORT, extra={"paused": True}
     )

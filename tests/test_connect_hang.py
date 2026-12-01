@@ -354,7 +354,7 @@ class _Windows:
 
 def _doctor_world(monkeypatch, cache) -> _Windows:
     monkeypatch.setattr(browser, "_lifecycle_problems", lambda _port: [])
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda _port: [])
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda _port, **_kw: [])
     windows = _Windows()
     monkeypatch.setattr(browser, "_window_snapshot", windows)
     monkeypatch.setattr(browser, "PROBE_BUDGET_S", 1.0)

@@ -169,7 +169,7 @@ def _lsof_outcome(monkeypatch, outcome: object, *, up: bool) -> None:
 
     monkeypatch.setattr(browser.subprocess, "run", fake_run)
     monkeypatch.setattr(browser, "_is_up", lambda port: up)
-    monkeypatch.setattr(browser, "_registry_live_clients", list)
+    monkeypatch.setattr(browser, "_registry_live_clients", lambda *_a, **_kw: [])
 
 
 @pytest.mark.parametrize(

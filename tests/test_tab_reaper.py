@@ -92,7 +92,7 @@ def cache(tmp_path, monkeypatch):
         "MAINTENANCE_LOCK": tmp_path / ".maintenance.lock",
     }.items():
         monkeypatch.setattr(browser, name, value)
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: [])
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: [])
     yield tmp_path
 
 
@@ -352,7 +352,7 @@ def test_unverifiable_client_inventory_makes_it_busy(cache, fake, monkeypatch):
     fake.add("A", "https://a.example/", "a")
     fake.add("B", "https://b.example/", "b")
     _seed(cache, {"A": _old(), "B": _old()})
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: None)
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: None)
     assert _reap(fake) == browser.BUSY_RC
     assert not fake.closed
 
@@ -399,7 +399,9 @@ def test_shared_mode_closes_idle_and_attached_tabs_keeps_recent(
 
 
 def test_shared_mode_free_gate_with_an_unknown_client(cache, fake, monkeypatch, capsys):
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: [(1, "node")])
+    monkeypatch.setattr(
+        browser, "_unknown_cdp_clients", lambda port, **_kw: [(1, "node")]
+    )
     fake.add("OLD7", "https://old.example/", "old", attached=True)
     fake.add("NEW3", "https://new.example/", "new")
     _seed(cache, {"OLD7": _hours_ago(7), "NEW3": _hours_ago(3)})
@@ -621,7 +623,7 @@ def test_observe_gated_run_still_advances_first_seen_and_last_change(
     elif why == "maintenance":
         (cache / "maintenance.json").write_text("{}")
     else:
-        monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: None)
+        monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: None)
     try:
         assert _reap(fake, quiet=True) == browser.BUSY_RC
     finally:
@@ -634,7 +636,7 @@ def test_observe_gated_run_still_advances_first_seen_and_last_change(
 
 
 def test_observe_gated_unreadable_target_list_writes_nothing(cache, fake, monkeypatch):
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: None)
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: None)
     monkeypatch.setattr(browser, "_target_infos", lambda port, budget_s=3.0: None)
     _gated_world(cache, fake)
     before = (cache / "tabs.json").read_text()
@@ -889,7 +891,7 @@ def test_stamp_not_written_by_a_dry_run_or_a_busy_run(cache, fake, monkeypatch):
     fake.add("A", "https://a.example/", "a")
     fake.add("B", "https://b.example/", "b")
     assert _reap(fake, dry_run=True) == 0
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: None)
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port, **_kw: None)
     assert _reap(fake) == browser.BUSY_RC
     assert not (cache / browser.REAP_IDLE_STAMP_NAME).exists()
 

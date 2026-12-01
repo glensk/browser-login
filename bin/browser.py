@@ -3942,7 +3942,9 @@ def _read_json_dict(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _registry_live_clients(dead: list[dict] | None = None) -> list[dict]:
+def _registry_live_clients(
+    dead: list[dict] | None = None, *, prune_stale: bool = True
+) -> list[dict]:
     """Every LIVE client registration; reaps the files of dead ones on the way
     (their records go into `dead` when the caller passes a list).
 
@@ -3951,6 +3953,10 @@ def _registry_live_clients(dead: list[dict] | None = None) -> list[dict]:
     CAN lock shared belongs to a process that is gone (crashed, SIGKILLed, or
     exited without releasing) and is unlinked here. That makes the listing
     self-healing — no reaper daemon, no timeout heuristics.
+
+    ``prune_stale=False`` is the read-only scan (dry runs, the reap-idle mode
+    probe): a lockable record is skipped as not live, left on disk and NOT
+    appended to `dead`.
     """
     live: list[dict] = []
     try:
@@ -3971,6 +3977,8 @@ def _registry_live_clients(dead: list[dict] | None = None) -> list[dict]:
                     live.append(rec)
                 continue
             fcntl.flock(fd, fcntl.LOCK_UN)
+            if not prune_stale:
+                continue  # read-only scan: a dead client's debris stays
             if dead is not None and (gone := _read_json_dict(path)) is not None:
                 dead.append(gone)
             path.unlink(missing_ok=True)  # lockable → dead client's debris
@@ -4318,7 +4326,9 @@ def _pid_or_ancestor_registered(pid: int, known: set[object]) -> bool:
     return False
 
 
-def _unknown_cdp_clients(port: int) -> list[tuple[int, str]] | None:
+def _unknown_cdp_clients(
+    port: int, *, prune_stale: bool = True
+) -> list[tuple[int, str]] | None:
     """Attached CDP clients that are NOT registered; None if unverifiable.
 
     Compares the kernel's view (lsof) with the registry. ``None`` means the
@@ -4326,12 +4336,13 @@ def _unknown_cdp_clients(port: int) -> list[tuple[int, str]] | None:
     `_established_cdp_clients`) — fail-closed callers must treat that like
     "unknown clients present", never like "none". A connection is "known"
     when its pid OR an ancestor is registered (see
-    `_pid_or_ancestor_registered`).
+    `_pid_or_ancestor_registered`). ``prune_stale=False`` scans the registry
+    read-only (see `_registry_live_clients`).
     """
     established = _established_cdp_clients(port)
     if established is None:
         return None
-    known = {rec.get("pid") for rec in _registry_live_clients()}
+    known = {rec.get("pid") for rec in _registry_live_clients(prune_stale=prune_stale)}
     return [
         (pid, cmd)
         for pid, cmd in established
@@ -14397,7 +14408,7 @@ def _blank_trim_pass(port: int, *, dry_run: bool) -> BlankTrimRun:
     if owned is None:
         run.error = "an owned-tab ledger is unreadable — trimmed nothing"
         return run
-    unknown = _unknown_cdp_clients(port)
+    unknown = _unknown_cdp_clients(port, prune_stale=not dry_run)
     run.restricted = unknown is None or bool(unknown)
     observed = OrphanReport()
     state = _reap_observe(infos, observed, dry_run=dry_run)
@@ -23533,7 +23544,7 @@ def _reap_idle_probe_mode(port: int) -> tuple[str, str]:
     note = ""
     if MAINTENANCE_FILE.exists():
         note = "a real run would exit 75 now (maintenance record)"
-    unknown = _unknown_cdp_clients(port)
+    unknown = _unknown_cdp_clients(port, prune_stale=False)
     if unknown is None:
         note = note or "a real run would exit 75 now (cannot verify CDP clients)"
     free = _gate_probe_free()
