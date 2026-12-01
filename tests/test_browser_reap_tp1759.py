@@ -332,10 +332,12 @@ def test_reap_idle_skipped_75_legacy_marker_still_aged(fake, cache, monkeypatch)
         fake.port, dry_run=False, idle_h=None, max_n=20, all_instances=False, quiet=True
     )
     assert rc == browser.BUSY_RC
-    assert _first_seen(cache, "LEG00004") is None
+    # The gated run still observes (tp#3013 B2): the marker's clock started.
+    gated = _first_seen(cache, "LEG00004")
+    assert isinstance(gated, float)
     browser._reap_owned(fake.port, coordinated=False)
     seen = _first_seen(cache, "LEG00004")
-    assert isinstance(seen, float) and "LEG00004" in fake.targets
+    assert seen == gated and "LEG00004" in fake.targets
     _seen(cache, "LEG00004", browser.ORPHAN_MARKER_GRACE_S + 1)
     browser._reap_owned(fake.port, coordinated=False)
     assert "LEG00004" in fake.closed

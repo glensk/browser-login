@@ -59,6 +59,8 @@ def _load(name: str, path: Path):
 
 
 browser = _load("browser_guided_test", BROWSER_PY)
+# The real verdict, before fixtures stub it out.
+_REAL_VERDICT = browser._unknown_clients_verdict
 PORT = unused_port()  # the nominal CDP port of the in-process tests
 
 
@@ -252,6 +254,32 @@ def test_maintenance_refuses_unregistered_peers_unless_forced(quiet_tx, monkeypa
     assert not browser.MAINTENANCE_FILE.exists()
     with browser._maintenance("slack", "B", port=PORT, force=True) as tx:
         assert _record()["owner_nonce"] == tx.nonce
+
+
+def _lsof_prints_nothing(monkeypatch, fail: OSError | None = None) -> None:
+    """lsof runs but prints nothing (no permission, a broken binary) — while
+    the browser is up its LISTEN socket would always match (tp#3013 B2) — or,
+    with `fail`, cannot run at all."""
+    real_run = browser.subprocess.run
+
+    def fake_run(cmd, *args, **kw):
+        if cmd and cmd[0] == "lsof" and fail is not None:
+            raise fail
+        if cmd and cmd[0] == "lsof":
+            return browser.subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+        return real_run(cmd, *args, **kw)
+
+    monkeypatch.setattr(browser.subprocess, "run", fake_run)
+    monkeypatch.setattr(browser, "_unknown_clients_verdict", _REAL_VERDICT)
+
+
+def test_lsof_fail_while_up_guided_login_refuses_unless_forced(quiet_tx, monkeypatch):
+    monkeypatch.setattr(browser, "_is_up", lambda port: True)
+    _lsof_prints_nothing(monkeypatch)
+    with pytest.raises(browser.MaintenanceRefused, match="lsof missing or failed"):
+        with browser._maintenance("slack", "B", port=PORT):
+            pytest.fail("must not start")
+    assert not browser.MAINTENANCE_FILE.exists()
 
 
 def test_record_without_mode_is_mode_a(cache):
@@ -997,6 +1025,21 @@ def test_preflight_revert_pauses_a_registered_client_then_resumes_it(
     )
     end = [e for e in events if e["event"] == "revert_tx" and e["phase"] == "end"]
     assert end and end[-1]["result"] == 0 and end[-1]["paused"] == 1
+
+
+def test_lsof_fail_while_up_switch_refuses(cache, monkeypatch, capsys):
+    """`switch` fails closed on an lsof that printed nothing while up."""
+    port = _free_port()
+    with _fake_client(cache, port):
+        state = _revert_stubs(monkeypatch, lambda: None)
+        # An interactive caller (this test may itself run under launchd).
+        monkeypatch.setattr(browser, "_launch_context", lambda: None)
+        _lsof_prints_nothing(monkeypatch, fail=PermissionError("lsof"))
+        assert browser.cmd_switch(port, "headless") == 1
+        err = capsys.readouterr().err
+        assert "Switch aborted — cannot verify who is attached" in err
+        assert "lsof missing or failed" in err
+        assert state["mode"] == "headed"
 
 
 def test_switch_headless_without_lease_refuses_unregistered_peers_unless_forced(

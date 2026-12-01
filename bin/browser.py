@@ -827,7 +827,8 @@ def _add_tab_parsers(sub: Any) -> None:
         "the threshold), attached tabs closed too, a tab whose live `open` "
         f"caller still runs kept up to {TAB_LIVE_OPENER_MAX_H:g} h. Never a "
         "pinned or owned-ledger tab, never the last page. Exit 0 ok, 1 a "
-        "failure, 75 busy (guided login, no lsof, gate held exclusively).",
+        "failure, 75 busy (guided login, lsof missing or failed, gate held "
+        "exclusively; tabs are still observed).",
     )
     pr.add_argument(
         "-n",
@@ -4225,7 +4226,7 @@ def _remote_port(name: str) -> int | None:
     return int(port) if port.isdigit() else None
 
 
-def _established_cdp_clients(port: int) -> list[tuple[int, str]]:
+def _established_cdp_clients(port: int) -> list[tuple[int, str]] | None:
     """(pid, command) for every process with an ESTABLISHED connection TO `port`.
 
     ``lsof -F`` prints one field per line, letter-prefixed (``p<pid>``,
@@ -4239,11 +4240,14 @@ def _established_cdp_clients(port: int) -> list[tuple[int, str]]:
     port nobody listens on — nor the browser's own accepting side (local port
     = `port`). The browser is also filtered out by its
     ``--user-data-dir=<our profile>`` command line, as is this process.
-    Returns [] when lsof is missing or fails; callers MUST treat
-    "no lsof" as CANNOT VERIFY (see `_unknown_cdp_clients`) rather than as
-    "nobody is attached".
+    None when the look FAILED (tp#3013): lsof missing, an OSError or a
+    timeout, or empty output while the browser is up — its own LISTEN socket
+    always matches, so silence then means lsof saw nothing (no permission, a
+    broken binary), not "nobody is attached". Empty output while the browser
+    is down is a plain [] (nothing listens, nothing to attach to). Callers
+    MUST treat None as CANNOT VERIFY (see `_unknown_cdp_clients`).
     """
-    try:
+    try:  # a missing lsof is a FileNotFoundError (an OSError) here
         res = subprocess.run(
             ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:ESTABLISHED,LISTEN", "-Fpcn"],
             capture_output=True,
@@ -4252,7 +4256,9 @@ def _established_cdp_clients(port: int) -> list[tuple[int, str]]:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return []
+        return None
+    if not res.stdout.strip():
+        return None if _is_up(port) else []
     commands: dict[int, str] = {}
     clients: set[int] = set()
     listening = False
@@ -4305,17 +4311,19 @@ def _unknown_cdp_clients(port: int) -> list[tuple[int, str]] | None:
     """Attached CDP clients that are NOT registered; None if unverifiable.
 
     Compares the kernel's view (lsof) with the registry. ``None`` means the
-    comparison could not be MADE at all (no lsof on PATH) — fail-closed callers
-    must treat that like "unknown clients present", never like "none". A
-    connection is "known" when its pid OR an ancestor is registered (see
+    comparison could not be MADE at all (lsof missing or failed, see
+    `_established_cdp_clients`) — fail-closed callers must treat that like
+    "unknown clients present", never like "none". A connection is "known"
+    when its pid OR an ancestor is registered (see
     `_pid_or_ancestor_registered`).
     """
-    if shutil.which("lsof") is None:
+    established = _established_cdp_clients(port)
+    if established is None:
         return None
     known = {rec.get("pid") for rec in _registry_live_clients()}
     return [
         (pid, cmd)
-        for pid, cmd in _established_cdp_clients(port)
+        for pid, cmd in established
         if not _pid_or_ancestor_registered(pid, known)
     ]
 
@@ -4330,7 +4338,7 @@ def _unknown_clients_verdict(port: int) -> str | None:
     """
     unknown = _unknown_cdp_clients(port)
     if unknown is None:
-        return "cannot verify who is attached to the CDP port (no lsof on PATH)"
+        return "cannot verify who is attached to the CDP port (lsof missing or failed)"
     if unknown:
         listing = "\n".join(f"     pid {pid}: {cmd}" for pid, cmd in unknown)
         return f"{len(unknown)} unregistered CDP client(s) attached:\n{listing}"
@@ -5783,7 +5791,7 @@ def cmd_clients(port: int) -> int:
     unknown = _unknown_cdp_clients(port)
     if unknown is None:
         print(
-            "Unregistered clients: CANNOT VERIFY (no lsof on PATH) — "
+            "Unregistered clients: CANNOT VERIFY (lsof missing or failed) — "
             "`switch` fails closed in this state; --force overrides."
         )
     elif unknown:
@@ -7711,7 +7719,7 @@ def _doctor_coordination(log: list[str], port: int) -> None:
             log,
             "warn",
             "unregistered clients",
-            "cannot verify (no lsof on PATH) — `switch` fails closed in this state",
+            "cannot verify (lsof missing or failed) — `switch` fails closed in this state",
         )
     elif unknown:
         listing = "; ".join(f"pid {pid}: {cmd[:60]}" for pid, cmd in unknown)
@@ -14166,7 +14174,7 @@ def _blank_extras(
 ) -> list[dict]:
     """The blank pages to close (pure): all blanks beyond ONE, idle ≥
     BLANK_GRACE_S. Never a tab a ledger names (`owned`), a pinned one, the
-    last page. `restricted` (unknown CDP clients, or no lsof): only the NTP
+    last page. `restricted` (unknown CDP clients, or lsof missing or failed): only the NTP
     and the startup blank (``via: "startup"``) may go. The survivor is a
     blank that stays anyway, else ``about:blank`` before the NTP, the oldest."""
     targets = state["targets"]
@@ -23143,7 +23151,7 @@ def _reap_idle_coordinated(
             if not quiet:
                 print(
                     "⏸ busy: cannot verify who is attached to the CDP port "
-                    "(no lsof) — not reaping."
+                    "(lsof missing or failed) — not reaping."
                 )
             return BUSY_RC, None
         if unknown:
@@ -23156,6 +23164,24 @@ def _reap_idle_coordinated(
             return _reap_idle_pass(port, dry_run=False, policy=policy, max_n=max_n)
     finally:
         _gate_release(gate)
+
+
+def _reap_idle_observe_gated(port: int) -> bool:
+    """The observation half of a gated `reap-idle` (rc 75, tp#3013).
+
+    One fresh target list folded into tabs.json (`_tabstate_observe`, under
+    tabs.lock) so new tabs get ``first_seen`` and changes ``last_change``
+    even while the closing pass cannot run. Closes nothing, takes no lease
+    and no gate; bounded by `_target_infos`'s budget and the tabs.lock wait.
+    True when the state was written."""
+    snap_t0 = time.time()
+    infos = _target_infos(port)
+    if infos is None:
+        return False
+    pages = [i for i in infos if i.get("type") == "page"]
+    return _tabstate_try(
+        lambda s: _tabstate_observe(s, pages, snap_t0), "observation while gated"
+    )
 
 
 def _gate_probe_free() -> bool:
@@ -23229,6 +23255,8 @@ def cmd_reap_idle(  # pylint: disable=too-many-arguments
     rc, maybe = _reap_idle_coordinated(
         port, idle_h=exclusive_h, max_n=max_n, quiet=quiet
     )
+    if rc == BUSY_RC:
+        _reap_idle_observe_gated(port)
     if maybe is not None:
         _reap_idle_summary(maybe, dry_run=False, quiet=quiet)
     return rc

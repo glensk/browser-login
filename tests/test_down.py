@@ -43,6 +43,8 @@ def _load_browser_module():
 
 
 browser = _load_browser_module()
+# The real verdict, before the `env` fixture stubs it out.
+_REAL_VERDICT = browser._unknown_clients_verdict
 
 
 class Env:
@@ -168,6 +170,33 @@ def test_live_browser_no_clients_stops_normally(env):
     assert browser.cmd_down(PORT) == 0
     assert env.shutdowns == 1
     assert not browser.LIFECYCLE_FILE.exists()
+
+
+def _lsof_prints_nothing(monkeypatch) -> None:
+    """lsof runs but prints nothing (no permission, a broken binary) — while
+    the browser is up its LISTEN socket would always match (tp#3013 B2)."""
+    real_run = browser.subprocess.run
+
+    def fake_run(cmd, *args, **kw):
+        if cmd and cmd[0] == "lsof":
+            return browser.subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+        return real_run(cmd, *args, **kw)
+
+    monkeypatch.setattr(browser.subprocess, "run", fake_run)
+    monkeypatch.setattr(browser, "_unknown_clients_verdict", _REAL_VERDICT)
+
+
+def test_lsof_fail_while_up_down_warns_and_stops(env, monkeypatch, capsys):
+    """`down` only warns about an unverifiable client inventory: the new
+    "lsof missing or failed" wording, and the browser is stopped."""
+    env.up, env.roots = True, [4242]
+    _write("running", pid=4242)
+    _lsof_prints_nothing(monkeypatch)
+    assert browser.cmd_down(PORT) == 0
+    err = capsys.readouterr().err
+    assert "⚠ stopping anyway — cannot verify who is attached" in err
+    assert "lsof missing or failed" in err
+    assert env.shutdowns == 1
 
 
 def test_parser_down_force_flag(monkeypatch):

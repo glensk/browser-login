@@ -152,3 +152,54 @@ def test_real_outgoing_local_port_is_not_a_cdp_client():
             assert browser._established_cdp_clients(local) == []
         finally:
             child.kill()
+
+
+# --- an lsof failure is CANNOT VERIFY, not "nobody attached" (tp#3013) -----------
+
+
+def _lsof_outcome(monkeypatch, outcome: object, *, up: bool) -> None:
+    """`lsof` raises `outcome` (an exception) or prints it (a string); the
+    browser on PORT is up or down."""
+
+    def fake_run(cmd, **_kw):
+        assert cmd[0] == "lsof"
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return subprocess.CompletedProcess(cmd, 1, stdout=outcome, stderr="")
+
+    monkeypatch.setattr(browser.subprocess, "run", fake_run)
+    monkeypatch.setattr(browser, "_is_up", lambda port: up)
+    monkeypatch.setattr(browser, "_registry_live_clients", list)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        FileNotFoundError("lsof"),
+        PermissionError("lsof"),
+        subprocess.TimeoutExpired("lsof", 10),
+        "",
+        "\n",
+    ],
+)
+def test_lsof_fail_while_up_is_unverifiable(monkeypatch, outcome):
+    """Missing lsof, an OSError, a timeout, or empty output while the browser
+    is up (its LISTEN socket always matches) is None all the way up."""
+    _lsof_outcome(monkeypatch, outcome, up=True)
+    assert browser._established_cdp_clients(PORT) is None
+    assert browser._unknown_cdp_clients(PORT) is None
+    verdict = browser._unknown_clients_verdict(PORT)
+    assert verdict is not None and "lsof missing or failed" in verdict
+
+
+def test_lsof_fail_missing_lsof_while_down_is_still_unverifiable(monkeypatch):
+    _lsof_outcome(monkeypatch, FileNotFoundError("lsof"), up=False)
+    assert browser._established_cdp_clients(PORT) is None
+
+
+def test_lsof_fail_not_empty_output_while_down(monkeypatch):
+    """Nothing listens, nothing matches: empty output is an honest []."""
+    _lsof_outcome(monkeypatch, "", up=False)
+    assert browser._established_cdp_clients(PORT) == []
+    assert browser._unknown_cdp_clients(PORT) == []
+    assert browser._unknown_clients_verdict(PORT) is None

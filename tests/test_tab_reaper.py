@@ -14,8 +14,9 @@ port with its own cache dir and stops it again.
   popup, a blank tab, a recent tab or the last page; a fresh re-check right
   before the close (attached, changed URL, pin) wins; the dry run persists and
   closes nothing;
-* coordination: an unverifiable client inventory, a maintenance record, a
-  gate held exclusively each make it exit 75 without closing;
+* coordination: an unverifiable client inventory (lsof missing or failed), a
+  maintenance record, a gate held exclusively each make it exit 75 without
+  closing — but the tabs are still observed (tp#3013 B2);
 * shared mode (tp#3013; a registered client holds the gate shared, or an
   unregistered client is attached): the 6 h threshold, `attached` is no veto,
   title / fragment changes are activity, a fresh `eval` touch spares a tab, a
@@ -567,6 +568,95 @@ def test_maintenance_record_makes_it_busy(cache, fake):
     (cache / "maintenance.json").write_text("{}")  # even a dead/garbage record
     assert _reap(fake) == browser.BUSY_RC
     assert not fake.closed
+
+
+# --- observe while gated (tp#3013 B2) ------------------------------------------
+
+# The real inventory, before the `cache` fixture stubs it out.
+_REAL_UNKNOWN_CDP_CLIENTS = browser._unknown_cdp_clients
+
+
+def _gated_world(cache: Path, fake: FakeCdp) -> float:
+    """CHANGED's title moved since it was seen 9 h ago, NEW was never seen:
+    a gated run must still record both. Returns the seed time of CHANGED."""
+    fake.add("CHANGED", "https://c.example/", "new title")
+    fake.add("NEW", "https://n.example/", "n")
+    seen = time.time() - 9 * HOUR
+    _seed(
+        cache,
+        {
+            "CHANGED": {
+                "first_seen": seen,
+                "url_h": browser._url_hash("https://c.example/"),
+                "full_h": browser._text_hash("https://c.example/"),
+                "title_h": browser._text_hash("old title"),
+            }
+        },
+    )
+    return seen
+
+
+def _assert_observed(cache: Path, seen: float, t0: float) -> None:
+    targets = _state(cache)["targets"]
+    assert targets["CHANGED"]["first_seen"] == seen
+    assert targets["CHANGED"]["last_change"] >= t0
+    assert targets["CHANGED"]["title_h"] == browser._text_hash("new title")
+    assert targets["NEW"]["first_seen"] >= t0
+
+
+@pytest.mark.parametrize("why", ["gate", "maintenance", "inventory"])
+def test_observe_gated_run_still_advances_first_seen_and_last_change(
+    cache, fake, monkeypatch, why
+):
+    monkeypatch.setattr(browser, "REAP_IDLE_GATE_WAIT_S", 0.2)
+    seen = _gated_world(cache, fake)
+    t0 = time.time()
+    fd = None
+    if why == "gate":
+        fd = browser._gate_acquire(browser.fcntl.LOCK_EX, 1.0)
+        assert fd is not None
+    elif why == "maintenance":
+        (cache / "maintenance.json").write_text("{}")
+    else:
+        monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: None)
+    try:
+        assert _reap(fake, quiet=True) == browser.BUSY_RC
+    finally:
+        if fd is not None:
+            browser._gate_release(fd)
+    assert not fake.closed
+    _assert_observed(cache, seen, t0)
+    # No lease was taken: the interaction lock file was never created.
+    assert not (cache / "interaction.lock").exists()
+
+
+def test_observe_gated_unreadable_target_list_writes_nothing(cache, fake, monkeypatch):
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: None)
+    monkeypatch.setattr(browser, "_target_infos", lambda port, budget_s=3.0: None)
+    _gated_world(cache, fake)
+    before = (cache / "tabs.json").read_text()
+    assert _reap(fake, quiet=True) == browser.BUSY_RC
+    assert (cache / "tabs.json").read_text() == before
+
+
+def test_lsof_fail_while_up_makes_reap_idle_busy_but_observes(cache, fake, monkeypatch):
+    """lsof prints nothing although the (fake) browser is up: the inventory
+    is None, the pass is 75, and the tabs are still observed."""
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", _REAL_UNKNOWN_CDP_CLIENTS)
+    real_run = browser.subprocess.run
+
+    def fake_run(cmd, *args, **kw):
+        if cmd and cmd[0] == "lsof":
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+        return real_run(cmd, *args, **kw)
+
+    monkeypatch.setattr(browser.subprocess, "run", fake_run)
+    seen = _gated_world(cache, fake)
+    t0 = time.time()
+    assert browser._unknown_cdp_clients(fake.port) is None
+    assert _reap(fake) == browser.BUSY_RC
+    assert not fake.closed
+    _assert_observed(cache, seen, t0)
 
 
 def test_worst_rc():
