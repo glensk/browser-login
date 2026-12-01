@@ -14021,7 +14021,12 @@ def _claim_ledger(directory: Path, stem: str) -> "_Claim | str":
 
 
 def _claim_entries(claim: _Claim) -> list[dict]:
-    entries = claim.rec.get("entries")
+    return _ledger_entries(claim.rec)
+
+
+def _ledger_entries(rec: dict) -> list[dict]:
+    """The dict entries of a ledger record (anything else ignored)."""
+    entries = rec.get("entries")
     return (
         [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
     )
@@ -14042,23 +14047,28 @@ def _claim_write(directory: Path, claim: _Claim, entries: list[dict]) -> None:
             (directory / f"{claim.stem}{suffix}").unlink(missing_ok=True)
 
 
-def _reap_claim(
+def _owned_targets(
     port: int,
-    directory: Path,
-    claim: _Claim,
+    stem: str,
+    entries: list[dict],
     snapshot: list[dict] | None,
     *,
     report: ReapReport,
-    dry_run: bool,
-) -> None:
-    """Close one dead owner's tabs (descendants first), keep what stays open."""
-    entries = _claim_entries(claim)
+) -> tuple[list[dict], list[str]] | None:
+    """A dead owner's ledger `entries` → ``(entries, order)``: phase-1 markers
+    resolved to their tab, its pages' descendants appended, and the ids to
+    close, leaves first. Shared by the real pass and the dry-run preview.
+
+    None when the tabs cannot be seen (no `snapshot` while the port still
+    answers): every entry then goes to ``report.left`` — touch nothing. A
+    refusing port means the browser is down: every tab of it is gone.
+    """
     if snapshot is None:
         if not _port_refuses(port, 1.0):  # cannot see the tabs: touch nothing
             report.left += [
-                f"{claim.stem}:{e.get('tid') or e.get('marker')}" for e in entries
+                f"{stem}:{e.get('tid') or e.get('marker')}" for e in entries
             ]
-            return
+            return None
         snapshot = []  # the browser is down: every tab of it is gone
     by_url = {str(i.get("url")): i.get("targetId") for i in snapshot}
     for entry in entries:  # phase-1 entries: resolve by their exact marker URL
@@ -14075,10 +14085,24 @@ def _reap_claim(
         for kid, parent, _d in kids
         if kid not in known
     ]
-    order = _leaves_first(snapshot, roots)
-    if dry_run:
-        report.would_close += order
+    return entries, _leaves_first(snapshot, roots)
+
+
+def _reap_claim(
+    port: int,
+    directory: Path,
+    claim: _Claim,
+    snapshot: list[dict] | None,
+    *,
+    report: ReapReport,
+) -> None:
+    """Close one dead owner's tabs (descendants first), keep what stays open."""
+    targets = _owned_targets(
+        port, claim.stem, _claim_entries(claim), snapshot, report=report
+    )
+    if targets is None:
         return
+    entries, order = targets
     if order:
         _claim_write(directory, claim, entries)  # descendants on record first
         gone, _confirmed = _close_owned_targets(
@@ -14655,15 +14679,19 @@ def _reap_owned(
     `coordinated` = the caller already holds the coordination this needs (the
     guided-login transaction: record + interaction lease; the watchdog: the
     gate exclusively). Otherwise (`reap-owned`) it registers first — a foreign
-    guided login refuses with 75 — and takes the interaction lease. Either
-    way a global non-blocking reaper lock makes a concurrent pass a no-op
-    (``busy``). Never called from `_preflight` or `status`.
+    guided login refuses with 75 — and takes the interaction lease. Either way
+    a global non-blocking reaper lock makes a concurrent pass a no-op
+    (``busy``). A dry run needs no coordination: it
+    is a pure read (`_reap_owned_preview`) that creates, keeps and deletes no
+    lock, ledger or registry file. Never called from `_preflight` or `status`.
     """
+    if dry_run:
+        return _reap_owned_preview(port)
     if not coordinated:
         release = _registry_register("browser.py", _purpose(), port)
         try:
             with _interaction_lease("reap-owned"):
-                return _reap_owned(port, dry_run=dry_run, coordinated=True)
+                return _reap_owned(port, coordinated=True)
         finally:
             release()
     report = ReapReport()
@@ -14692,17 +14720,70 @@ def _reap_owned(
             # (A dead owner's tabs are named by its ledger: never an orphan.)
             if snapshot is not None:
                 refs = _ledger_refs(directory)
-                _reap_orphan_markers(port, snapshot, refs, report.orphans, dry_run)
+                _reap_orphan_markers(port, snapshot, refs, report.orphans, False)
             for claim in claims:
-                _reap_claim(
-                    port, directory, claim, snapshot, report=report, dry_run=dry_run
-                )
+                _reap_claim(port, directory, claim, snapshot, report=report)
         finally:
             for claim in claims:
                 with contextlib.suppress(OSError):
                     os.close(claim.fd)
     finally:
         os.close(gate)
+    return report
+
+
+def _reaper_gate_probe_free() -> bool:
+    """True when no reaper holds the global ``owned-reaper.lock`` right now:
+    one non-blocking SHARED try, released at once (a missing lock = free);
+    creates and keeps nothing, never collides with another read-only probe."""
+    try:
+        fd = os.open(str(CACHE_DIR / OWNED_REAPER_LOCK_NAME), os.O_RDONLY)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    else:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        return True
+    finally:
+        os.close(fd)
+
+
+def _reap_owned_preview(port: int) -> ReapReport:
+    """`_reap_owned`'s dry run, a pure read (tp#3020): the reaper gate is only
+    probed (`_reaper_gate_probe_free`; held → ``busy``), each ledger's state
+    comes from `_owner_state` (a shared probe dropped at once, no claim), and
+    the targets from the real pass's `_owned_targets`. Same order as the real
+    pass: snapshot → ledger refs → orphan markers. Advisory: a real reaper
+    may act meanwhile."""
+    report = ReapReport()
+    if not _reaper_gate_probe_free():
+        report.busy = True
+        return report
+    directory = _owned_dir()
+    dead: list[tuple[str, dict]] = []
+    for stem in _ledger_stems(directory) if directory.is_dir() else []:
+        state = _owner_state(directory / f"{stem}.json")
+        if state == "dead":
+            dead.append((stem, _read_json_dict(directory / f"{stem}.json") or {}))
+            report.owners.append(stem)
+        else:
+            report.skipped[stem] = state
+    snapshot = _target_snapshot(port)
+    if snapshot is not None:
+        refs = _ledger_refs(directory)
+        _reap_orphan_markers(port, snapshot, refs, report.orphans, True)
+    for stem, rec in dead:
+        targets = _owned_targets(
+            port, stem, _ledger_entries(rec), snapshot, report=report
+        )
+        if targets is not None:
+            report.would_close += targets[1]
     return report
 
 
@@ -14748,9 +14829,16 @@ def cmd_reap_owned(port: int, dry_run: bool = False) -> int:
     nothing of a dead owner is left open (also: another reaper is running,
     nothing to reap), 1 when a tab could not be closed (its ledger stays, to
     be reaped again) or a ledger is unreadable, 75 while a guided login owns
-    the browser. Live and unknown owners are never touched.
+    the browser. Live and unknown owners are never touched. A dry run is a
+    pure read (no registration, no lease, no file written); it still exits 75
+    while a foreign guided login owns the browser, journaling nothing.
     """
-    report = _reap_owned(port, dry_run=dry_run, coordinated=False)
+    if dry_run:
+        maint = _maint_live()
+        if maint is not None and not _maint_owner():
+            print(_maint_refusal(maint), file=sys.stderr)
+            return BUSY_RC
+    report = _reap_owned(port, dry_run=dry_run, coordinated=dry_run)
     if report.busy:
         print("✅ another reaper is running — nothing to do")
         return 0
@@ -23551,7 +23639,8 @@ class ReapOpts:
 
 def _reap_step_owned(port: int, opts: ReapOpts) -> int:
     """Dead owners' tabs + orphan markers (`_reap_owned`). A dry run is a pure
-    read: no registration, no lease (it closes nothing)."""
+    read (`_reap_owned_preview`): no registration, no lease, no lock or ledger
+    file created, kept or deleted (it closes nothing)."""
     report = _reap_owned(port, dry_run=opts.dry_run, coordinated=opts.dry_run)
     if report.busy:
         if not opts.quiet:
