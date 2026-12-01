@@ -333,15 +333,42 @@ def test_close_hung_yes_closes_only_the_silent_tab(fake, cache, monkeypatch, cap
     assert "closed:" in out and "LEAKTOKEN" not in out
 
 
-def test_close_hung_skips_a_tab_that_recovers_before_the_final_probe(
+def _scripted_probes(monkeypatch, reports):
+    """Patch `_probe_targets` to return `reports` in order; return the `only_ids` log."""
+    calls: list[object] = []
+    queue = list(reports)
+
+    def fake_probe(_port, budget_s=None, only_ids=None):
+        del budget_s
+        calls.append(None if only_ids is None else list(only_ids))
+        if not queue:
+            raise AssertionError("_probe_targets called more often than scripted")
+        return queue.pop(0)
+
+    monkeypatch.setattr(browser, "_probe_targets", fake_probe)
+    return calls
+
+
+def test_close_hung_skips_a_tab_that_recovers_before_the_final_probe_scripted(
     fake, cache, monkeypatch, capsys
 ):
-    monkeypatch.setattr(browser, "PROBE_BUDGET_S", 1.0)
-    fake.add("RECOVER1", "https://flaky.example/", "flaky", "recover", recover_after=2)
+    url = "https://flaky.example/"
+    fake.add("RECOVER1", url, "flaky")
+
+    def report(outcome):
+        return browser.ProbeReport(
+            [browser.TargetProbe("RECOVER1", url, "flaky", outcome)]
+        )
+
+    calls = _scripted_probes(
+        monkeypatch,
+        [report("unresponsive"), report("unresponsive"), report("responsive")],
+    )
     rc = browser.cmd_close_hung(fake.port, assume_yes=True)
     assert rc == 0
     assert not fake.closed
     assert "skipped (recovered)" in capsys.readouterr().out
+    assert calls == [None, ["RECOVER1"], ["RECOVER1"]]
 
 
 class _TtyStdin:
