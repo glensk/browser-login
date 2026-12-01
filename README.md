@@ -615,8 +615,12 @@ budget: **dead owners' tabs + orphan markers** (`reap-owned`'s rules, 30 s +
 step not started by then is reported skipped. A step that exits (e.g. 75 while
 a guided login holds the browser) is reported `⏸ skipped` and the next step
 still runs. Exit: 1 if any step failed, else 75 if any was skipped, else 0.
-Flags: `-n/--dry-run` (pure read: `would close:` / `would kill:` lines, no
-lock, no lease, nothing written), `-A/--all-instances` (every instance whose
+Flags: `-n/--dry-run` (pure read: `would close:` / `would kill:` lines; it
+writes, deletes and journals nothing in the cache dir and only briefly probes
+an existing lock with a shared non-blocking try, never creating or keeping
+one. `reap-owned -n` still exits 75 under a foreign guided login, `reap -n`
+does not refuse. The output is advisory: a concurrent real reaper may act
+meanwhile), `-A/--all-instances` (every instance whose
 CDP port answers; never starts one), `-q/--quiet` (only closes, kills and ❌),
 `-I/--idle-hours` (passed to `reap-idle -I`), `-o/--orphans-only` (only the
 first step). Output names tabs by origin only.

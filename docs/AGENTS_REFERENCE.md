@@ -77,7 +77,7 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   when the own start time is unreadable; both stay recognised. The ledger FILE
   format is unchanged — `_caller_ledger_tids`, `_owned_ledger_tids` and
   `_reap_owned` read it alike (tp#1765), and any format change updates all
-  three with a shared test. **Orphan-marker rule** (`_orphan_markers`, inside
+  three with a shared test. A dry run (`reap -n`, `reap-owned -n`) never creates, keeps or deletes a lock, ledger or registry file (tp#3020). **Orphan-marker rule** (`_orphan_markers`, inside
   `_reap_owned`): a page exactly on a marker URL that no ledger (any state, tmp
   files included) names is closed only when its v2 owner is dead (pid gone or
   hash differs; `ps` failure = spared) or its legacy marker was first seen
