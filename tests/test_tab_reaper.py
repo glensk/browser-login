@@ -14,8 +14,13 @@ port with its own cache dir and stops it again.
   popup, a blank tab, a recent tab or the last page; a fresh re-check right
   before the close (attached, changed URL, pin) wins; the dry run persists and
   closes nothing;
-* coordination: a registered client (gate held shared), an unregistered
-  client, a maintenance record each make it exit 75 without closing;
+* coordination: an unverifiable client inventory, a maintenance record, a
+  gate held exclusively each make it exit 75 without closing;
+* shared mode (tp#3013; a registered client holds the gate shared, or an
+  unregistered client is attached): the 6 h threshold, `attached` is no veto,
+  title / fragment changes are activity, a fresh `eval` touch spares a tab, a
+  live `open` caller keeps its tab up to 24 h (dead / reused pid: not), the
+  dry run reports the mode from a released probe;
 * `keep`: id / prefix resolution, origin canonicalisation, release;
 * `tabs -j` is origin-only unless `-f`; a tab browser.py did not open shows
   opener ``unknown``;
@@ -323,25 +328,235 @@ def test_dry_run_persists_and_closes_nothing(cache, fake, capsys):
 # --- coordination --------------------------------------------------------------
 
 
-def test_registered_client_makes_it_busy(cache, fake):
+def test_shared_mode_registered_client_keeps_tabs_below_the_shared_threshold(
+    cache, fake, monkeypatch, capsys
+):
+    monkeypatch.setattr(browser, "REAP_IDLE_GATE_WAIT_S", 0.2)
     fake.add("A", "https://a.example/", "a")
     fake.add("B", "https://b.example/", "b")
-    _seed(cache, {"A": _old(), "B": _old()})
+    _seed(cache, {"A": _old(), "B": _old()})  # 3 h: past 2 h, below 6 h
     release = browser._registry_register("test", "holds the gate", fake.port)
     try:
-        assert _reap(fake) == browser.BUSY_RC
+        assert _reap(fake) == 0
     finally:
         release()
     assert not fake.closed
+    assert "shared mode" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("unknown", [None, [(123, "node mcp")]])
-def test_unknown_client_makes_it_busy(cache, fake, monkeypatch, unknown):
+def test_unverifiable_client_inventory_makes_it_busy(cache, fake, monkeypatch):
     fake.add("A", "https://a.example/", "a")
     fake.add("B", "https://b.example/", "b")
     _seed(cache, {"A": _old(), "B": _old()})
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: unknown)
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: None)
     assert _reap(fake) == browser.BUSY_RC
+    assert not fake.closed
+
+
+# --- shared mode (tp#3013) -----------------------------------------------------
+
+
+@pytest.fixture
+def shared_gate(cache, monkeypatch) -> Iterator[None]:
+    """The registry gate held SHARED, as a `register-exec` Playwright MCP does."""
+    monkeypatch.setattr(browser, "REAP_IDLE_GATE_WAIT_S", 0.2)
+    fd = browser._gate_acquire(browser.fcntl.LOCK_SH, 1.0)
+    assert fd is not None
+    yield
+    browser._gate_release(fd)
+
+
+def _hours_ago(hours: float, **kw) -> dict:
+    return {"first_seen": time.time() - hours * HOUR, **kw}
+
+
+def _reaped_events(cache: Path) -> list[dict]:
+    lines = (cache / "journal.jsonl").read_text().splitlines()
+    return [e for e in map(json.loads, lines) if e.get("event") == "tab_reaped"]
+
+
+def test_shared_mode_closes_idle_and_attached_tabs_keeps_recent(
+    cache, fake, shared_gate, capsys
+):
+    fake.add("OLD7", "https://old.example/", "old")
+    fake.add("ATT7", "https://mcp.example/", "mcp", attached=True)
+    fake.add("NEW3", "https://new.example/", "new")
+    _seed(
+        cache,
+        {"OLD7": _hours_ago(7), "ATT7": _hours_ago(7.5), "NEW3": _hours_ago(3)},
+    )
+    assert _reap(fake) == 0
+    assert fake.closed == ["ATT7", "OLD7"]
+    out = capsys.readouterr().out
+    assert "shared mode" in out and "1 recent" in out
+    events = {e["target"]: e for e in _reaped_events(cache)}
+    assert {e["mode"] for e in events.values()} == {"shared"}
+    assert sorted(e["attached"] for e in events.values()) == [False, True]
+
+
+def test_shared_mode_free_gate_with_an_unknown_client(cache, fake, monkeypatch, capsys):
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: [(1, "node")])
+    fake.add("OLD7", "https://old.example/", "old", attached=True)
+    fake.add("NEW3", "https://new.example/", "new")
+    _seed(cache, {"OLD7": _hours_ago(7), "NEW3": _hours_ago(3)})
+    assert _reap(fake) == 0
+    assert fake.closed == ["OLD7"]
+    assert "shared mode" in capsys.readouterr().out
+
+
+def test_shared_mode_exclusive_gate_holder_makes_it_busy(cache, fake, monkeypatch):
+    monkeypatch.setattr(browser, "REAP_IDLE_GATE_WAIT_S", 0.2)
+    fake.add("A", "https://a.example/", "a")
+    fake.add("B", "https://b.example/", "b")
+    _seed(cache, {"A": _hours_ago(9), "B": _hours_ago(9)})
+    fd = browser._gate_acquire(browser.fcntl.LOCK_EX, 1.0)
+    assert fd is not None
+    try:
+        assert _reap(fake) == browser.BUSY_RC
+    finally:
+        browser._gate_release(fd)
+    assert not fake.closed
+
+
+def test_shared_mode_title_or_fragment_change_resets_idle(cache, fake, shared_gate):
+    fake.add("TITLE", "https://t.example/", "new title")
+    fake.add("FRAG", "https://f.example/#/inbox/2", "f")
+    fake.add("STILL", "https://s.example/", "s")
+    fake.add("KEEP", "https://k.example/", "k")
+
+    def seen(url: str, title: str, hours: float = 7) -> dict:
+        return _hours_ago(
+            hours,
+            url_h=browser._url_hash(url),
+            full_h=browser._text_hash(url),
+            title_h=browser._text_hash(title),
+        )
+
+    _seed(
+        cache,
+        {
+            "TITLE": seen("https://t.example/", "old title"),
+            "FRAG": seen("https://f.example/#/inbox/1", "f"),
+            "STILL": seen("https://s.example/", "s"),
+            "KEEP": seen("https://k.example/", "k", hours=1),
+        },
+    )
+    assert _reap(fake) == 0
+    assert fake.closed == ["STILL"]
+    targets = _state(cache)["targets"]
+    assert targets["TITLE"]["title_h"] == browser._text_hash("new title")
+    assert "last_change" in targets["TITLE"] and "last_change" in targets["FRAG"]
+
+
+def test_shared_mode_eval_touch_between_decide_and_close_spares_the_tab(
+    cache, fake, shared_gate, monkeypatch
+):
+    fake.add("USED", "https://used.example/", "used")
+    fake.add("IDLE", "https://idle.example/", "idle")
+    fake.add("KEEP", "https://k.example/", "k")
+    _seed(
+        cache,
+        {"USED": _hours_ago(8), "IDLE": _hours_ago(7), "KEEP": _hours_ago(1)},
+    )
+    real = browser._reap_idle_decide
+
+    def decide_then_touch(*args, **kw):
+        cands = real(*args, **kw)
+        browser._tabstate_touch("USED")  # an `eval -T USED` meanwhile
+        return cands
+
+    monkeypatch.setattr(browser, "_reap_idle_decide", decide_then_touch)
+    assert _reap(fake) == 0
+    assert fake.closed == ["IDLE"]
+
+
+def _opened(hours: float, pid: int) -> dict:
+    t = time.time() - hours * HOUR
+    return {
+        "created": t,
+        "first_seen": t,
+        "last_used": t,
+        "via": "open",
+        "opener": {"session": "s", "cwd": "/", "pid": pid, "tool": "claude"},
+    }
+
+
+@pytest.fixture
+def opener_pids(monkeypatch) -> tuple[int, int, int]:
+    """(live, reused, dead): the live pid started long ago, the reused one now."""
+    live, reused, dead = os.getpid(), os.getppid(), 999_999
+    starts = {
+        live: "Mon Jan  1 00:00:00 2024",
+        reused: time.strftime("%a %b %d %H:%M:%S %Y"),
+    }
+    monkeypatch.setattr(browser, "_proc_lstart", starts.get)
+    return live, reused, dead
+
+
+def test_shared_mode_live_opener_bound(cache, fake, shared_gate, opener_pids):
+    live, reused, dead = opener_pids
+    for tid in ("LIVE7", "LIVE25", "DEAD7", "REUSED7", "KEEP"):
+        fake.add(tid, f"https://{tid.lower()}.example/", tid)
+    _seed(
+        cache,
+        {
+            "LIVE7": _opened(7, live),
+            "LIVE25": _opened(25, live),
+            "DEAD7": _opened(7.2, dead),
+            "REUSED7": _opened(7.1, reused),
+            "KEEP": _hours_ago(1),
+        },
+    )
+    assert _reap(fake) == 0
+    assert fake.closed == ["LIVE25", "DEAD7", "REUSED7"]
+    assert "LIVE7" in _state(cache)["targets"]
+
+
+def test_shared_mode_live_opener_bound_does_not_apply_exclusively(
+    cache, fake, opener_pids
+):
+    live, _reused, _dead = opener_pids
+    fake.add("LIVE7", "https://live.example/", "live")
+    fake.add("KEEP", "https://k.example/", "k")
+    _seed(cache, {"LIVE7": _opened(7, live), "KEEP": _hours_ago(1)})
+    assert _reap(fake) == 0
+    assert fake.closed == ["LIVE7"]
+
+
+def test_shared_mode_threshold_env_and_idle_hours(monkeypatch):
+    monkeypatch.delenv(browser.TAB_IDLE_SHARED_ENV, raising=False)
+    assert browser._tab_idle_shared_threshold_h(2.0) == 6.0
+    assert browser._tab_idle_shared_threshold_h(10.0) == 10.0  # -I raises it
+    monkeypatch.setenv(browser.TAB_IDLE_SHARED_ENV, "12")
+    assert browser._tab_idle_shared_threshold_h(2.0) == 12.0
+    monkeypatch.setenv(browser.TAB_IDLE_SHARED_ENV, "junk")
+    assert browser._tab_idle_shared_threshold_h(2.0) == 6.0
+    policy = browser._reap_idle_policy(browser.REAP_MODE_EXCLUSIVE, 2.0)
+    assert policy.min_idle_s == 2 * HOUR and not policy.shared
+
+
+def test_shared_mode_dry_run_probe_reports_the_mode_and_writes_nothing(
+    cache, fake, capsys
+):
+    fake.add("OLD7", "https://old.example/", "old", attached=True)
+    fake.add("OLD3", "https://mid.example/", "mid")
+    _seed(cache, {"OLD7": _hours_ago(7), "OLD3": _hours_ago(3)})
+    assert _reap(fake, dry_run=True) == 0
+    out = capsys.readouterr().out
+    assert "exclusive mode" in out and "1 attached" in out
+    assert not (cache / "clients").exists()  # the probe created no gate file
+    fd = browser._gate_acquire(browser.fcntl.LOCK_SH, 1.0)
+    assert fd is not None
+    try:
+        assert _reap(fake, dry_run=True) == 0
+        out = capsys.readouterr().out
+        assert "shared mode" in out and "would close" in out and "1 recent" in out
+        # the probe released at once: a second shared holder is not blocked
+        again = browser._gate_acquire(browser.fcntl.LOCK_SH, 0.2)
+        assert again is not None
+        browser._gate_release(again)
+    finally:
+        browser._gate_release(fd)
     assert not fake.closed
 
 

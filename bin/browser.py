@@ -820,16 +820,22 @@ def _add_tab_parsers(sub: Any) -> None:
     pr = sub.add_parser(
         "reap-idle",
         help="Close unpinned http(s) page tabs idle longer than the threshold "
-        "(idle = since browser.py opened/used it, its URL changed or it was "
-        "first seen). Only while no CDP client is attached (gate exclusive), "
-        "never an owned-ledger tab, never the last page. Exit 0 ok, 1 a "
-        "failure, 75 busy (client attached, guided login).",
+        "(idle = since browser.py opened/used it, its URL or title changed or "
+        "it was first seen). Exclusive mode (no CDP client attached): the "
+        "threshold, attached tabs kept. Shared mode (clients attached): "
+        f"${TAB_IDLE_SHARED_ENV} or {TAB_IDLE_SHARED_DEFAULT_H:g} h (at least "
+        "the threshold), attached tabs closed too, a tab whose live `open` "
+        f"caller still runs kept up to {TAB_LIVE_OPENER_MAX_H:g} h. Never a "
+        "pinned or owned-ledger tab, never the last page. Exit 0 ok, 1 a "
+        "failure, 75 busy (guided login, no lsof, gate held exclusively).",
     )
     pr.add_argument(
         "-n",
         "--dry-run",
         action="store_true",
-        help="print `would close:` lines; take no lock, write nothing, close nothing.",
+        help="print `would close:` lines and the mode a real run would use now "
+        "(a non-blocking gate probe, released at once); keep no lock, write "
+        "nothing, close nothing.",
     )
     pr.add_argument(
         "-I",
@@ -22100,10 +22106,14 @@ INSTANCE_ROUTE_TIMEOUT_S = 10.0
 # fragment-less URL — never the URL itself — and when it last changed). Every
 # update is read-merge-write under the flock on `<cache>/tabs.lock`, always
 # the INNERMOST lock (gate → lease → tabs.lock). `reap-idle` closes an
-# unpinned http(s) page idle longer than the threshold — only holding the
-# registry gate EXCLUSIVELY (no registered client attached, none unknown),
-# the interaction lease, and with a fresh `attached: false` right before each
-# close; never the last page of the browser, never an owned-ledger tab.
+# unpinned http(s) page idle longer than the threshold, holding the interaction
+# lease; never the last page of the browser, never an owned-ledger tab. Two
+# modes (tp#3013): EXCLUSIVE (registry gate taken exclusively, no unknown CDP
+# client) needs a fresh `attached: false` right before each close; SHARED
+# (registered or unknown clients attached — a Playwright MCP attaches to every
+# tab, so `attached` cannot veto) uses the longer shared threshold, counts
+# full-URL and title changes as activity and spares a tab whose live `open`
+# caller is still running for up to TAB_LIVE_OPENER_MAX_H.
 TABSTATE_NAME = "tabs.json"
 TABSTATE_LOCK_NAME = "tabs.lock"
 TABSTATE_VERSION = 1
@@ -22112,9 +22122,17 @@ TABSTATE_LOCK_WAIT_S = 5.0
 TAB_IDLE_ENV = "CLAUDE_BROWSER_TAB_IDLE_H"
 TAB_IDLE_DEFAULT_H = 2.0
 TAB_IDLE_FLOOR_H = 0.25
+# Shared-mode threshold (hours): env override and default; never below the
+# exclusive threshold (tp#3013).
+TAB_IDLE_SHARED_ENV = "CLAUDE_BROWSER_TAB_IDLE_SHARED_H"
+TAB_IDLE_SHARED_DEFAULT_H = 6.0
+# Shared mode: a tab whose `open` caller is still alive is kept up to this idle.
+TAB_LIVE_OPENER_MAX_H = 24.0
 REAP_IDLE_MAX_DEFAULT = 20
-# The reaper holds the registry gate EXCLUSIVELY for its whole pass, and every
-# client that registers meanwhile waits for it (REGISTRY_SH_WAIT_S, 15 s) — so
+# The reaper holds the registry gate for its whole pass (exclusively in
+# exclusive mode, shared in shared mode after REAP_IDLE_GATE_WAIT_S for the
+# exclusive try), and every client that registers while it holds the gate
+# exclusively waits for it (REGISTRY_SH_WAIT_S, 15 s) — so
 # gate wait + lease wait + pass stay well below that; tabs it did not reach in
 # time are closed on the next run.
 REAP_IDLE_DEADLINE_S = 8.0
@@ -22209,6 +22227,12 @@ def _url_hash(url: object) -> str:
     return hashlib.sha256(text.split("#", 1)[0].encode("utf-8", "replace")).hexdigest()
 
 
+def _text_hash(value: object) -> str:
+    """Full sha256 hex of a string as is (the full URL, a title; never stored)."""
+    text = value if isinstance(value, str) else ""
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
 def _printable_id(value: str, limit: int = 64) -> str | None:
     value = value.strip()[:limit]
     return value if value and value.isprintable() else None
@@ -22274,8 +22298,11 @@ def _tabstate_touch(tid: str) -> None:
 def _tabstate_observe(state: dict, pages: Sequence[dict], snap_t0: float) -> None:
     """Fold one snapshot of page targets into `state` (in place).
 
-    New targets get ``first_seen``; a changed fragment-less URL hash sets
-    ``last_change``. An entry is pruned only when it is absent from this
+    New targets get ``first_seen``; a changed fragment-less URL hash
+    (``url_h``), full-URL hash (``full_h``, fragment included) or title hash
+    (``title_h``) sets ``last_change`` (a hash seen for the first time only
+    records it). ``opener`` / ``created`` / ``via`` are never rewritten. An
+    entry is pruned only when it is absent from this
     snapshot AND was born (created / first seen) before the snapshot started —
     a tab `open` recorded meanwhile is kept."""
     now = time.time()
@@ -22288,11 +22315,15 @@ def _tabstate_observe(state: dict, pages: Sequence[dict], snap_t0: float) -> Non
         seen.add(tid)
         entry = targets.setdefault(tid, {})
         entry.setdefault("first_seen", now)
-        digest = _url_hash(info.get("url"))
-        if entry.get("url_h") != digest:
-            if "url_h" in entry:
-                entry["last_change"] = now
-            entry["url_h"] = digest
+        for key, digest in (
+            ("url_h", _url_hash(info.get("url"))),
+            ("full_h", _text_hash(info.get("url"))),
+            ("title_h", _text_hash(info.get("title"))),
+        ):
+            if entry.get(key) != digest:
+                if key in entry:
+                    entry["last_change"] = now
+                entry[key] = digest
     for tid in list(targets):
         if tid in seen:
             continue
@@ -22810,6 +22841,67 @@ def _tab_idle_threshold_h(cli: float | None) -> float:
     return max(TAB_IDLE_FLOOR_H, cli)
 
 
+def _tab_idle_shared_threshold_h(exclusive_h: float) -> float:
+    """The shared-mode threshold in hours: env, else default; never below the
+    exclusive threshold `exclusive_h` (so `-I` raises it, never lowers it)."""
+    try:
+        shared = float(
+            os.environ.get(TAB_IDLE_SHARED_ENV, "") or TAB_IDLE_SHARED_DEFAULT_H
+        )
+    except ValueError:
+        shared = TAB_IDLE_SHARED_DEFAULT_H
+    if not 0 < shared < float("inf"):
+        shared = TAB_IDLE_SHARED_DEFAULT_H
+    return max(TAB_IDLE_FLOOR_H, shared, exclusive_h)
+
+
+REAP_MODE_EXCLUSIVE = "exclusive"
+REAP_MODE_SHARED = "shared"
+
+
+@dataclass(frozen=True)
+class ReapIdlePolicy:
+    """How one `reap-idle` pass decides: its mode and idle threshold (s)."""
+
+    mode: str
+    min_idle_s: float
+
+    @property
+    def shared(self) -> bool:
+        """Shared mode: `attached` is no veto, the live-opener bound applies."""
+        return self.mode == REAP_MODE_SHARED
+
+
+def _reap_idle_policy(mode: str, exclusive_h: float) -> ReapIdlePolicy:
+    """The policy of `mode` for the exclusive threshold `exclusive_h` (hours)."""
+    hours = (
+        _tab_idle_shared_threshold_h(exclusive_h)
+        if mode == REAP_MODE_SHARED
+        else exclusive_h
+    )
+    return ReapIdlePolicy(mode, hours * 3600.0)
+
+
+def _tab_opener_live(entry: dict) -> bool:
+    """True while the process `open` recorded as this tab's opener still runs.
+
+    The recorded pid (``CLAUDE_PID``, else the caller's parent) must be alive
+    and must have started no later than the tab was created — a recycled pid
+    starts after it. Dead, reused or unreadable = False."""
+    opener, created = entry.get("opener"), entry.get("created")
+    if not isinstance(opener, dict):
+        return False
+    pid = opener.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+        return False
+    if not isinstance(created, (int, float)) or isinstance(created, bool):
+        return False
+    if not _pid_alive(pid):
+        return False
+    started = _lstart_epoch(_proc_lstart(pid))
+    return started is not None and started <= created
+
+
 @dataclass
 class ReapIdleRun:
     """What one `reap-idle` pass decided and did."""
@@ -22818,6 +22910,8 @@ class ReapIdleRun:
     would: list[str] = dataclasses.field(default_factory=list)
     failed: list[str] = dataclasses.field(default_factory=list)
     skipped: dict[str, int] = dataclasses.field(default_factory=dict)
+    policy: ReapIdlePolicy | None = None
+    note: str = ""
 
     def skip(self, why: str) -> None:
         """Count one tab skipped for `why`."""
@@ -22828,45 +22922,70 @@ def _reap_idle_decide(
     pages: Sequence[dict],
     state: dict,
     owned: set[str],
-    min_idle_s: float,
+    policy: ReapIdlePolicy,
     run: ReapIdleRun,
 ) -> list[tuple[dict, float]]:
-    """The close candidates (info, idle s), longest idle first; skips counted."""
+    """The close candidates (info, idle s), longest idle first; skips counted.
+
+    Shared mode: `attached` is no veto (a Playwright client attaches to every
+    tab), and a tab whose `open` caller still runs is kept up to
+    TAB_LIVE_OPENER_MAX_H idle."""
     now = time.time()
     cands: list[tuple[dict, float]] = []
     for info in pages:
         tid, url = str(info.get("targetId") or ""), info.get("url")
+        entry = state["targets"].get(tid) or {}
         if not _is_http_url(url):
             run.skip("not http(s)")
         elif tid in owned:
             run.skip("owned")
         elif _tab_pinned(state, tid, url):
             run.skip("pinned")
-        elif info.get("attached") is not False:
+        elif not policy.shared and info.get("attached") is not False:
             run.skip("attached")
+        elif (idle := _tab_idle_s(entry, now)) is None or idle < policy.min_idle_s:
+            run.skip("recent")
+        elif (
+            policy.shared
+            and idle < TAB_LIVE_OPENER_MAX_H * 3600.0
+            and _tab_opener_live(entry)
+        ):
+            run.skip("live opener")
         else:
-            idle = _tab_idle_s(state["targets"].get(tid) or {}, now)
-            if idle is None or idle < min_idle_s:
-                run.skip("recent")
-            else:
-                cands.append((info, idle))
+            cands.append((info, idle))
     cands.sort(key=lambda c: -c[1])
     return cands
 
 
-def _reap_idle_recheck(
-    cur: dict | None, info: dict, pages: Sequence[dict], state: dict
+def _reap_idle_recheck(  # pylint: disable=too-many-return-statements
+    cur: dict | None,
+    info: dict,
+    pages: Sequence[dict],
+    state: dict,
+    policy: ReapIdlePolicy,
 ) -> str | None:
-    """Why the fresh view of a candidate forbids its close, or None."""
+    """Why the fresh view of a candidate forbids its close, or None.
+
+    Re-reads presence, the URL hash (shared mode: also the full URL and the
+    title), the pin, the idle time from the re-read state (an `eval` touch
+    since the decision spares the tab) and the last-page rule."""
     tid = str(info.get("targetId"))
     if cur is None:
         return "gone"
-    if cur.get("attached") is not False:
+    if not policy.shared and cur.get("attached") is not False:
         return "attached"
     if _url_hash(cur.get("url")) != _url_hash(info.get("url")):
         return "changed"
+    if policy.shared and (
+        _text_hash(cur.get("url")) != _text_hash(info.get("url"))
+        or _text_hash(cur.get("title")) != _text_hash(info.get("title"))
+    ):
+        return "changed"
     if _tab_pinned(state, tid, cur.get("url")):
         return "pinned"
+    idle = _tab_idle_s(state["targets"].get(tid) or {}, time.time())
+    if idle is None or idle < policy.min_idle_s:
+        return "recent"
     if len(pages) <= 1:
         return "last page"
     return None
@@ -22880,6 +22999,7 @@ class _ReapIdleCtx:
     ws_url: str
     run: ReapIdleRun
     left: Callable[[], float]
+    policy: ReapIdlePolicy
 
 
 def _reap_idle_close_one(ctx: _ReapIdleCtx, info: dict, idle: float) -> None:
@@ -22895,10 +23015,11 @@ def _reap_idle_close_one(ctx: _ReapIdleCtx, info: dict, idle: float) -> None:
             return
         pages = [i for i in fresh if i.get("type") == "page"]
         cur = next((p for p in pages if p.get("targetId") == tid), None)
-        why = _reap_idle_recheck(cur, info, pages, state)
+        why = _reap_idle_recheck(cur, info, pages, state, ctx.policy)
         if why is not None:
             ctx.run.skip(why)
             return
+        attached = bool((cur or {}).get("attached"))
         budget = max(0.1, min(2.0, ctx.left()))
         if not _cdp_close_target(ctx.port, tid, budget, ws_url=ctx.ws_url):
             ctx.run.failed.append(label)
@@ -22913,17 +23034,19 @@ def _reap_idle_close_one(ctx: _ReapIdleCtx, info: dict, idle: float) -> None:
         target=_id8(tid),
         idle_s=int(idle),
         session=(opener or {}).get("session"),
+        mode=ctx.policy.mode,
+        attached=attached,
     )
     ctx.run.closed.append(label)
     print(f"✓ closed (idle {_fmt_dur(idle)}): {label}")
 
 
 def _reap_idle_pass(
-    port: int, *, dry_run: bool, min_idle_s: float, max_n: int
+    port: int, *, dry_run: bool, policy: ReapIdlePolicy, max_n: int
 ) -> tuple[int, ReapIdleRun]:
     """One pass over this instance; the caller holds the coordination (real run)."""
     deadline = time.monotonic() + REAP_IDLE_DEADLINE_S
-    run = ReapIdleRun()
+    run = ReapIdleRun(policy=policy)
     snap_t0 = time.time()
     infos = _target_infos(port)
     ws_url = _browser_ws_url(port)
@@ -22944,7 +23067,7 @@ def _reap_idle_pass(
     except (TabStateError, OSError) as exc:
         print(f"❌ tab state unusable: {exc} — closed nothing.", file=sys.stderr)
         return 1, run
-    cands = _reap_idle_decide(pages, state, owned, min_idle_s, run)
+    cands = _reap_idle_decide(pages, state, owned, policy, run)
     if dry_run:
         for info, idle in cands:
             label = _target_label(
@@ -22953,7 +23076,9 @@ def _reap_idle_pass(
             run.would.append(label)
             print(f"would close (idle {_fmt_dur(idle)}): {label}")
         return 0, run
-    ctx = _ReapIdleCtx(port, ws_url, run, lambda: max(0.0, deadline - time.monotonic()))
+    ctx = _ReapIdleCtx(
+        port, ws_url, run, lambda: max(0.0, deadline - time.monotonic()), policy
+    )
     for info, idle in cands[:max_n]:
         label = _target_label(info.get("url"), info.get("title"), info.get("targetId"))
         if ctx.left() <= 0:
@@ -22986,36 +23111,88 @@ def _reap_idle_fanout(argv: list[str]) -> int:
 
 
 def _reap_idle_coordinated(
-    port: int, *, min_idle_s: float, max_n: int, quiet: bool
+    port: int, *, idle_h: float, max_n: int, quiet: bool
 ) -> tuple[int, ReapIdleRun | None]:
-    """The real pass under the gate (exclusive), no unknown client, the lease."""
+    """The real pass, always under the interaction lease (tp#3013).
+
+    EXCLUSIVE mode when the registry gate is taken exclusively within
+    REAP_IDLE_GATE_WAIT_S and no unknown CDP client is attached; SHARED mode
+    otherwise — with the gate held shared (bounded wait, else 75) when the
+    exclusive attempt failed, or keeping the exclusive hold when only unknown
+    clients are attached. An unverifiable client inventory or a maintenance
+    record (before and after the gate) is 75."""
     busy = "⏸ busy: a guided-login maintenance record exists — not reaping."
     if MAINTENANCE_FILE.exists():
         print(busy)
         return BUSY_RC, None
+    mode = REAP_MODE_EXCLUSIVE
     gate = _gate_acquire(fcntl.LOCK_EX, REAP_IDLE_GATE_WAIT_S)
     if gate is None:
-        if not quiet:
-            print("⏸ busy: registered CDP client(s) attached — not reaping.")
-        return BUSY_RC, None
-    try:
-        unknown = _unknown_cdp_clients(port)
-        if unknown is None or unknown:
+        mode = REAP_MODE_SHARED
+        gate = _gate_acquire(fcntl.LOCK_SH, REAP_IDLE_GATE_WAIT_S)
+        if gate is None:
             if not quiet:
                 print(
-                    "⏸ busy: unregistered CDP client(s) attached (or no lsof) "
-                    "— not reaping."
+                    "⏸ busy: the registry gate is held exclusively (down/switch/"
+                    "another reaper) — not reaping."
                 )
             return BUSY_RC, None
+    try:
+        unknown = _unknown_cdp_clients(port)
+        if unknown is None:
+            if not quiet:
+                print(
+                    "⏸ busy: cannot verify who is attached to the CDP port "
+                    "(no lsof) — not reaping."
+                )
+            return BUSY_RC, None
+        if unknown:
+            mode = REAP_MODE_SHARED
         if MAINTENANCE_FILE.exists():
             print(busy)
             return BUSY_RC, None
+        policy = _reap_idle_policy(mode, idle_h)
         with _interaction_lease("reap-idle", wait_s=REAP_IDLE_LEASE_WAIT_S):
-            return _reap_idle_pass(
-                port, dry_run=False, min_idle_s=min_idle_s, max_n=max_n
-            )
+            return _reap_idle_pass(port, dry_run=False, policy=policy, max_n=max_n)
     finally:
         _gate_release(gate)
+
+
+def _gate_probe_free() -> bool:
+    """True when nobody holds the registry gate right now: one non-blocking
+    exclusive try, released at once; creates and writes nothing."""
+    try:
+        fd = os.open(str(REGISTRY_GATE), os.O_RDONLY)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    else:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        return True
+    finally:
+        os.close(fd)
+
+
+def _reap_idle_probe_mode(port: int) -> tuple[str, str]:
+    """The mode a real run would use now, and a note when it would be busy.
+
+    A read-only probe for `-n`: a non-blocking gate try (released at once)
+    and the unknown-client inventory; no lock is kept, nothing is written."""
+    note = ""
+    if MAINTENANCE_FILE.exists():
+        note = "a real run would exit 75 now (maintenance record)"
+    unknown = _unknown_cdp_clients(port)
+    if unknown is None:
+        note = note or "a real run would exit 75 now (cannot verify CDP clients)"
+    free = _gate_probe_free()
+    mode = REAP_MODE_EXCLUSIVE if free and unknown == [] else REAP_MODE_SHARED
+    return mode, note
 
 
 def cmd_reap_idle(  # pylint: disable=too-many-arguments
@@ -23033,19 +23210,24 @@ def cmd_reap_idle(  # pylint: disable=too-many-arguments
         argv += (["-n"] if dry_run else []) + (["-q"] if quiet else [])
         argv += ["-I", str(idle_h)] if idle_h is not None else []
         return _reap_idle_fanout(argv)
-    min_idle_s = _tab_idle_threshold_h(idle_h) * 3600.0
+    exclusive_h = _tab_idle_threshold_h(idle_h)
     if not _is_up(port):
         if not quiet:
             print("✅ browser is down — nothing to reap.")
         return 0
     if dry_run:
+        mode, note = _reap_idle_probe_mode(port)
         rc, run = _reap_idle_pass(
-            port, dry_run=True, min_idle_s=min_idle_s, max_n=max_n
+            port,
+            dry_run=True,
+            policy=_reap_idle_policy(mode, exclusive_h),
+            max_n=max_n,
         )
+        run.note = note
         _reap_idle_summary(run, dry_run=True, quiet=False)
         return rc
     rc, maybe = _reap_idle_coordinated(
-        port, min_idle_s=min_idle_s, max_n=max_n, quiet=quiet
+        port, idle_h=exclusive_h, max_n=max_n, quiet=quiet
     )
     if maybe is not None:
         _reap_idle_summary(maybe, dry_run=False, quiet=quiet)
@@ -23061,18 +23243,28 @@ def _fanout_pinned_env() -> bool:
     )
 
 
+def _reap_idle_mode_text(policy: ReapIdlePolicy | None) -> str:
+    """`` (shared mode, idle ≥ 6.0h)`` for the summary; empty without a policy."""
+    if policy is None:
+        return ""
+    return f" ({policy.mode} mode, idle ≥ {_fmt_dur(policy.min_idle_s)})"
+
+
 def _reap_idle_summary(run: ReapIdleRun, *, dry_run: bool, quiet: bool) -> None:
     skips = ", ".join(f"{n} {why}" for why, n in sorted(run.skipped.items()))
+    mode = _reap_idle_mode_text(run.policy)
     if dry_run:
         print(
-            f"✅ dry run: {len(run.would)} tab(s) would be closed"
+            f"✅ dry run{mode}: {len(run.would)} tab(s) would be closed"
             + (f"; kept: {skips}" if skips else "")
+            + (f"; {run.note}" if run.note else "")
         )
     elif run.closed or run.failed or not quiet:
         mark = "❌" if run.failed else "✅"
         print(
             f"{mark} closed {len(run.closed)} idle tab(s)"
             + (f", {len(run.failed)} failed" if run.failed else "")
+            + mode
             + (f"; kept: {skips}" if skips else "")
         )
 

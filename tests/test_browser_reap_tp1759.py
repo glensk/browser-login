@@ -327,7 +327,7 @@ def test_dry_run_writes_nothing_and_closes_nothing(fake, cache, capsys):
 
 def test_reap_idle_skipped_75_legacy_marker_still_aged(fake, cache, monkeypatch):
     fake.add("LEG00004", _marker_url("0e" * 16))
-    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: [(1, "mcp")])
+    monkeypatch.setattr(browser, "_unknown_cdp_clients", lambda port: None)
     rc = browser.cmd_reap_idle(
         fake.port, dry_run=False, idle_h=None, max_n=20, all_instances=False, quiet=True
     )
