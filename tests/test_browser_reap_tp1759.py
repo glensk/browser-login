@@ -18,6 +18,8 @@ from __future__ import annotations
 # pylint: disable=redefined-outer-name,unused-argument
 # The cache fixture mirrors test_owned_ledger's on purpose.
 # pylint: disable=duplicate-code
+# One module on purpose: the B3 dry-run tests share this file's fixtures/helpers.
+# pylint: disable=too-many-lines
 import fcntl
 import hashlib
 import importlib.util
