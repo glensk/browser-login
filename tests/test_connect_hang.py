@@ -42,6 +42,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -137,6 +138,88 @@ def test_real_connect_times_out_and_names_the_hung_tab_origin_only(fake, tmp_pat
     err = proc.stderr
     assert "within 2s" in err
     assert "LEAKTOKEN" not in err and "/cdn-cgi" not in err
+
+
+def test_connect_timeout_is_passed_to_the_attach_and_the_message_names_the_hung_tab(
+    fake, cache, tmp_path, monkeypatch
+):
+    """In-process, no clock: the attach gets the timeout in ms, and a timed-out
+    attach is worded from the probe (origin only, short id, remedy)."""
+    fake.add("AAAA0001", "https://example.com/", "Example", mode="ok")
+    fake.add("EEE09E93FFFF", HUNG_URL, HUNG_TITLE, mode="silent")
+    assert cache == tmp_path
+    seen: dict = {"stopped": 0}
+
+    class _StubTimeout(Exception):
+        pass
+
+    class _StubChromium:
+        @staticmethod
+        def connect_over_cdp(endpoint, timeout=None):
+            seen["endpoint"] = endpoint
+            seen["timeout"] = timeout
+            raise _StubTimeout
+
+    class _StubPw:
+        chromium = _StubChromium()
+
+        @staticmethod
+        def stop():
+            seen["stopped"] += 1
+
+    class _StubStarter:
+        @staticmethod
+        def start():
+            return _StubPw()
+
+    stub_api = types.ModuleType("playwright.sync_api")
+    stub_api.TimeoutError = _StubTimeout  # type: ignore[attr-defined]
+    stub_api.sync_playwright = _StubStarter  # type: ignore[attr-defined]
+    stub_pkg = types.ModuleType("playwright")
+    stub_pkg.sync_api = stub_api  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "playwright", stub_pkg)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", stub_api)
+
+    exits: list = []
+    monkeypatch.setattr(browser, "TAB_BOOTSTRAP_LOCK", tmp_path / "tab-bootstrap.lock")
+    monkeypatch.setattr(browser, "CONNECT_TIMEOUT_S", 2.0)
+    monkeypatch.setattr(browser, "_contextless_targets", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        browser.atexit, "register", lambda fn, *a, **k: exits.append(fn)
+    )
+    monkeypatch.setattr(
+        browser,
+        "_probe_targets",
+        lambda *_a, **_k: browser.ProbeReport(
+            [
+                browser.TargetProbe(
+                    "AAAA0001", "https://example.com/", "Example", "responsive"
+                ),
+                browser.TargetProbe(
+                    "EEE09E93FFFF", HUNG_URL, HUNG_TITLE, "unresponsive"
+                ),
+            ]
+        ),
+    )
+    try:
+        with pytest.raises(browser.BrowserAttachTimeout) as excinfo:
+            browser._connect(fake.port)
+    finally:
+        for fn in exits:
+            fn()
+    msg = str(excinfo.value)
+    assert seen["timeout"] == 2000
+    assert seen["endpoint"] == f"http://127.0.0.1:{fake.port}"
+    assert seen["stopped"] == 1
+    for needle in (
+        "within 2s",
+        "https://albertha.cloudflareaccess.com",
+        "[id EEE09E93]",
+        "close-hung",
+    ):
+        assert needle in msg, msg
+    for leak in ("LEAKTOKEN", "/cdn-cgi", "example.com"):
+        assert leak not in msg, msg
 
 
 def test_eval_watchdog_exits_at_its_deadline_while_the_attach_is_stuck(
