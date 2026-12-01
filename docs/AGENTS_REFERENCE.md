@@ -87,12 +87,28 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   what"): `<cache>/tabs.json` records openers (`open`), last use (`open`,
   `eval`), pins and observations — never a raw URL (a fragment-less sha256),
   always under `tabs.lock`, the innermost lock (gate → lease → tabs.lock).
-  `reap-idle` is the only heuristic tab closer: registry gate EXCLUSIVE (never
-  while any client is registered or an unregistered one is attached), no
-  maintenance record, the interaction lease, a fresh `Target.getTargets`
-  `attached: false` + unchanged URL hash + unpinned right before each close,
-  never an owned-ledger tab or its popup, never a non-http(s) tab, never the
-  last page; its pass stays a few seconds (clients wait on the gate). A
+  `reap-idle` is the only heuristic tab closer. Guarantee (tp#3013):
+  owned-ledger tabs (and popups) and pins are never closed, never a non-http(s)
+  tab, never the last page; every other http(s) tab is on an idle clock. Two
+  modes: EXCLUSIVE (gate `LOCK_EX` within `REAP_IDLE_GATE_WAIT_S` AND
+  `_unknown_cdp_clients == []`; threshold `-I`/`CLAUDE_BROWSER_TAB_IDLE_H`,
+  default 2 h; a fresh `attached: false` right before each close) and SHARED
+  (otherwise; gate `LOCK_SH` bounded else 75, or the held gate kept; `attached`
+  is no veto because an MCP attaches to every target; threshold
+  `CLAUDE_BROWSER_TAB_IDLE_SHARED_H`, default 6 h, = max(shared, exclusive); a
+  tab whose live opener pid (`CLAUDE_PID`, else the stored ppid, lstart not
+  after `created`) is kept to `TAB_LIVE_OPENER_MAX_H` = 24 h). The timer's env
+  values are set in the `agent_login_jobs` plist `EnvironmentVariables`. Both
+  modes: no maintenance record (75), `None` inventory (75, "lsof missing or
+  failed"), the interaction lease, a recheck of URL hash, pin, presence and
+  recomputed idle right before each close. Activity = open, `eval`, URL change
+  (`url_h`), fragment change (`full_h`), title change (`title_h`); the last two
+  are additive. A 75 still runs an observation pass (no close). Each real pass
+  (rc 0/1) writes `reap-idle.stamp`; full `reap` fails ❌ (even `-q`) and
+  `doctor` warns past 24 h since max(stamp, browser start), journal
+  `reap_idle_starved`; `reap -o` never. `tab_reaped` journals `mode` and
+  `attached`. Positional tab indexes shift on any close: re-list after a
+  tab-closed error. Its pass stays a few seconds (clients wait on the gate). A
   malformed state file stops it. Pins are durable writes (`keep`, `open -k`
   fail loud); activity/observations are best effort. Never make `attached`
   count as activity or add a URL-substring `keep`. `reap` (tp#1759) only
