@@ -18,6 +18,7 @@ from __future__ import annotations
 # pylint: disable=redefined-outer-name,unused-argument
 # The cache fixture mirrors test_owned_ledger's on purpose.
 # pylint: disable=duplicate-code
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -317,7 +318,9 @@ def test_a_url_changed_before_the_close_is_spared(fake, cache, monkeypatch):
 def test_dry_run_writes_nothing_and_closes_nothing(fake, cache, capsys):
     fake.add("ORPH0005", _marker_url(_v2(_dead_pid(), LSTART)))
     fake.add("LEG00003", _marker_url("0d" * 16))
+    before = _snapshot(cache)
     assert browser.cmd_reap_owned(fake.port, dry_run=True) == 0
+    assert _snapshot(cache) == before
     assert not fake.closed
     assert not (cache / browser.TABSTATE_NAME).exists()
     out = capsys.readouterr().out
@@ -843,3 +846,218 @@ def test_reap_help_lists_every_flag():
     assert r.returncode == 0
     for flag in ("-n", "-A", "-q", "-I", "-o"):
         assert f"{flag}, --" in r.stdout
+
+
+# --- tp#3020 B3: a dry run writes nothing in the cache dir ---------------------
+
+
+@pytest.fixture
+def quiet_cache(tmp_path, tmp_path_factory, monkeypatch):
+    """`cache`, but the journal in a SIBLING dir: any journal write is visible."""
+    journal_dir = tmp_path_factory.mktemp("journal")
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    journal = journal_dir / "journal.jsonl"
+    monkeypatch.setenv("CLAUDE_BROWSER_CACHE_DIR", str(cache_dir))
+    monkeypatch.setenv("CLAUDE_BROWSER_JOURNAL_FILE", str(journal))
+    monkeypatch.delenv("CLAUDE_BROWSER_LEASE_HELD", raising=False)
+    monkeypatch.delenv(browser.MAINTENANCE_ENV, raising=False)
+    for name, value in {
+        "CACHE_DIR": cache_dir,
+        "LIFECYCLE_FILE": cache_dir / ".browser-lifecycle.json",
+        "CLIENTS_DIR": cache_dir / "clients",
+        "REGISTRY_GATE": cache_dir / "clients" / ".registry.lock",
+        "INTERACTION_LOCK": cache_dir / "interaction.lock",
+        "MAINTENANCE_FILE": cache_dir / "maintenance.json",
+        "MAINTENANCE_LOCK": cache_dir / ".maintenance.lock",
+    }.items():
+        monkeypatch.setattr(browser, name, value)
+    monkeypatch.setattr(browser, "CLOSE_OWNED_CONFIRM_S", 0.3)
+    browser._ACTIVE_DEADLINE.clear()
+    browser._SELF_LSTART.clear()
+    yield cache_dir, journal
+    browser._ACTIVE_DEADLINE.clear()
+    browser._SELF_LSTART.clear()
+
+
+def _snapshot(root: Path) -> dict[str, bytes | None]:
+    return {
+        str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None)
+        for p in sorted(root.rglob("*"))
+    }
+
+
+def _dead_json_ledger(cache: Path, fake: FakeCdp) -> tuple[str, int]:
+    """A dead owner's ledger with ONLY its .json: a tab and its popup are open."""
+    pid = _dead_pid()
+    stem = f"{pid}-deadbeef"
+    entry = {"marker": None, "tid": "ROOT0001", "parent": None, "created": "x"}
+    _write_ledger(
+        cache,
+        f"{stem}.json",
+        {"pid": pid, "pid_start_time": "x", "entries": [entry]},
+    )
+    fake.add("ROOT0001", "https://x.example/")
+    fake.add("POPUP001", "https://pop.example/", opener="ROOT0001")
+    return stem, pid
+
+
+def test_b3_reap_owned_preview_writes_nothing(fake, quiet_cache):
+    cache, journal = quiet_cache
+    _dead_json_ledger(cache, fake)
+    before = _snapshot(cache)
+    report = browser._reap_owned(fake.port, dry_run=True, coordinated=True)
+    assert _snapshot(cache) == before
+    assert not (cache / browser.OWNED_REAPER_LOCK_NAME).exists()
+    assert not journal.exists() and not fake.closed
+    assert report.would_close == ["POPUP001", "ROOT0001"]
+
+
+def test_b3_full_reap_dry_run_writes_nothing(fake, quiet_cache, monkeypatch):
+    cache, journal = quiet_cache
+    _dead_json_ledger(cache, fake)
+    clients = cache / "clients"
+    clients.mkdir()
+    stale = clients / f"{_dead_pid()}.json"
+    stale.write_text(json.dumps({"pid": 1, "port": fake.port}), encoding="utf-8")
+    monkeypatch.setattr(browser, "_established_cdp_clients", lambda port: [])
+    monkeypatch.setattr(browser, "_ps_rows", lambda: [])
+    before = _snapshot(cache)
+    rc = browser.cmd_reap(
+        fake.port, browser.ReapOpts(dry_run=True), all_instances=False
+    )
+    assert rc == 0
+    assert _snapshot(cache) == before
+    assert not fake.closed and not journal.exists()
+    assert browser._registry_live_clients() == []  # a normal scan still prunes
+    assert not stale.exists()
+
+
+def test_b3_reap_owned_dry_run_registers_nothing(fake, quiet_cache, capsys):
+    cache, journal = quiet_cache
+    _dead_json_ledger(cache, fake)
+    before = _snapshot(cache)
+    assert browser.cmd_reap_owned(fake.port, dry_run=True) == 0
+    assert _snapshot(cache) == before
+    assert not (cache / "clients").exists()
+    assert not (cache / "interaction.lock").exists() and not journal.exists()
+    assert "would close" in capsys.readouterr().out
+
+
+def test_b3_reap_owned_dry_run_foreign_maintenance_returns_busy(
+    fake, quiet_cache, capsys
+):
+    cache, journal = quiet_cache
+    _dead_json_ledger(cache, fake)
+    rec = {
+        "owner_nonce": "f" * 32,
+        "pid": os.getpid(),
+        "pid_start_time": browser._proc_lstart(os.getpid()),
+        "site": "slack",
+        "mode": "B",
+        "state": "active",
+        "owned_targets": [],
+        "paused": [],
+        "started": "2026-10-09T10:00:00+0200",
+        "heartbeat": time.time(),
+        "until": time.time() + 600,
+    }
+    (cache / "maintenance.json").write_text(json.dumps(rec), encoding="utf-8")
+    before = _snapshot(cache)
+    rc = browser.cmd_reap_owned(fake.port, dry_run=True)
+    assert rc == browser.BUSY_RC
+    assert _snapshot(cache) == before and not journal.exists() and not fake.closed
+    assert capsys.readouterr().err
+
+
+def test_b3_dry_run_reports_flocked_ledger_live(fake, quiet_cache):
+    cache, _journal = quiet_cache
+    stem, _pid = _dead_json_ledger(cache, fake)
+    lock = cache / "owned" / f"{stem}.lock"
+    lock.touch()
+    fd = os.open(str(lock), os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        report = browser._reap_owned(fake.port, dry_run=True, coordinated=True)
+        assert report.skipped == {stem: "live"} and not report.would_close
+        other = os.open(str(lock), os.O_RDWR)
+        try:  # the holder's flock survived the probe
+            with pytest.raises(OSError):
+                fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        finally:
+            os.close(other)
+    finally:
+        os.close(fd)
+
+
+def test_b3_dry_run_busy_when_reaper_holds_gate(fake, quiet_cache):
+    cache, _journal = quiet_cache
+    _dead_json_ledger(cache, fake)
+    gate = cache / browser.OWNED_REAPER_LOCK_NAME
+    gate.touch()
+    fd = os.open(str(gate), os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        before = _snapshot(cache)
+        report = browser._reap_owned(fake.port, dry_run=True, coordinated=True)
+        assert report.busy and not report.would_close
+        assert _snapshot(cache) == before
+    finally:
+        os.close(fd)
+
+
+def test_b3_overlapping_read_only_probes_do_not_collide(fake, quiet_cache):
+    cache, _journal = quiet_cache
+    _dead_json_ledger(cache, fake)
+    gate = cache / browser.OWNED_REAPER_LOCK_NAME
+    gate.touch()
+    fd = os.open(str(gate), os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)  # another dry run, mid-probe
+        report = browser._reap_owned(fake.port, dry_run=True, coordinated=True)
+        assert not report.busy and report.would_close == ["POPUP001", "ROOT0001"]
+    finally:
+        os.close(fd)
+
+
+def test_b3_dry_run_unreadable_snapshot_reports_left(
+    fake, quiet_cache, monkeypatch, capsys
+):
+    cache, _journal = quiet_cache
+    stem, _pid = _dead_json_ledger(cache, fake)
+    monkeypatch.setattr(browser, "_target_snapshot", lambda *a, **_kw: None)
+    monkeypatch.setattr(browser, "_port_refuses", lambda *a, **_kw: False)
+    report = browser._reap_owned(fake.port, dry_run=True, coordinated=True)
+    assert report.left == [f"{stem}:ROOT0001"] and not report.would_close
+    rc = browser._reap_step_owned(fake.port, browser.ReapOpts(dry_run=True))
+    assert rc == 1 and "still open" in capsys.readouterr().err
+
+
+def test_b3_real_reap_of_lockless_dead_ledger_still_closes(fake, quiet_cache):
+    cache, _journal = quiet_cache
+    stem, _pid = _dead_json_ledger(cache, fake)
+    report = browser._reap_owned(fake.port, coordinated=True)
+    assert sorted(fake.closed) == ["POPUP001", "ROOT0001"]
+    assert report.owners == [stem]
+    assert not (cache / "owned" / f"{stem}.json").exists()
+
+
+@pytest.mark.parametrize("sub", ["reap", "reap-owned"])
+def test_b3_cli_dry_run_writes_nothing(fake, quiet_cache, sub):
+    cache, journal = quiet_cache
+    _dead_json_ledger(cache, fake)
+    before = _snapshot(cache)
+    env = {k: v for k, v in os.environ.items() if k != browser.MAINTENANCE_ENV}
+    env["CLAUDE_BROWSER_CACHE_DIR"] = str(cache)
+    env["CLAUDE_BROWSER_JOURNAL_FILE"] = str(journal)
+    proc = subprocess.run(
+        [sys.executable, str(_BROWSER_PY), "--cdp-port", str(fake.port), sub, "-n"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    assert proc.returncode in (0, 1), proc.stderr
+    assert _snapshot(cache) == before
+    assert not journal.exists() and not fake.closed
