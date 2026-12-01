@@ -8146,6 +8146,42 @@ def _close_probe_targets(port: int, browser) -> int:
     return closed
 
 
+def _doctor_contextless(log: list[str], port: int) -> None:
+    """Name every target without a browser context (``Target.getTargets``).
+
+    Such a target (a zombie service worker whose context was disposed) makes a
+    raw Playwright ``connect_over_cdp`` assert on attach; browser.py's own
+    attaches and `register-exec` wrappers go through the filtering relay. Every
+    target is named (no cap), origin only. Only ever ✅ or ⚠: never changes
+    doctor's exit code.
+    """
+    infos = _target_infos(port)
+    if infos is None:
+        _doctor_add(log, "warn", "context-less targets", "inventory unavailable")
+        return
+    found = [i for i in infos if _is_contextless(i)]
+    if not found:
+        _doctor_add(log, "ok", "context-less targets", "0")
+        return
+    _doctor_add(
+        log,
+        "warn",
+        "context-less targets",
+        f"{len(found)} without a browser context",
+    )
+    for info in found:
+        kind = info.get("type")
+        kind_s = kind[:40] if isinstance(kind, str) and kind.isprintable() else "?"
+        label = _target_label(info.get("url"), info.get("title"), info.get("targetId"))
+        print(f"     {kind_s or '?'} {label}")
+    prefix = _instance_prefix(INSTANCE)
+    print(
+        "     browser.py's own attaches and `register-exec` wrappers go through the "
+        "filtering relay; raw Playwright clients die on attach. "
+        f"`{prefix}browser.py down && {prefix}browser.py up` clears them."
+    )
+
+
 def _doctor_responsiveness(log: list[str], port: int) -> bool:
     """Probe every tab over raw CDP; False when one is wedged (skip the probe).
 
@@ -8408,6 +8444,7 @@ def cmd_doctor(port: int) -> int:
                 if owner == "inherited"
                 else f"held exclusively for the probe (owner {owner[:8]})",
             )
+            _doctor_contextless(log, port)
             if _doctor_responsiveness(log, port):
                 _doctor_probe(log, port)
             if before is not None:

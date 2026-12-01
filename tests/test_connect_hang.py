@@ -507,6 +507,82 @@ def test_doctor_stalled_reattach_is_a_fail_line_and_the_probe_tab_is_closed_by_i
     assert windows.calls == 2
 
 
+# --- doctor: context-less targets (tp#3035) ------------------------------------
+# A target without a browserContextId makes a raw Playwright attach assert;
+# doctor names every one (origin only) as ⚠ and never changes its exit code.
+
+
+def _no_probe(monkeypatch) -> list[int]:
+    calls: list[int] = []
+    monkeypatch.setattr(browser, "_doctor_probe", lambda _log, port: calls.append(port))
+    return calls
+
+
+def test_doctor_names_every_contextless_target_origin_only(
+    fake, cache, monkeypatch, capsys
+):
+    _doctor_world(monkeypatch, cache)
+    _no_probe(monkeypatch)
+    fake.add("PAGE0001", "https://ok.example/", "Fine")
+    fake.add("BROWSER1", "", "", type="browser", context=None)
+    rc_clean = browser.cmd_doctor(fake.port)
+    capsys.readouterr()
+    for n in range(4):
+        fake.add(
+            f"ZOMBIE0{n}",
+            f"https://sw{n}.example/secret/path/sw.js?tok=LEAKTOKEN{n}",
+            "",
+            type="service_worker",
+            context=None,
+        )
+    rc = browser.cmd_doctor(fake.port)
+    out = capsys.readouterr().out
+    assert rc == rc_clean
+    assert "⚠ context-less targets: 4 without a browser context" in out
+    for n in range(4):
+        assert f"sw{n}.example" in out and f"[id ZOMBIE0{n}]" in out
+    assert "service_worker" in out
+    assert "PAGE0001" not in out.split("context-less targets")[1].split("\n✅")[0]
+    assert "[id BROWSER1]" not in out
+    assert "LEAKTOKEN" not in out and "secret/path" not in out and "tok=" not in out
+    assert "filtering relay" in out and "browser.py down && " in out
+
+
+def test_doctor_contextless_clean_inventory_is_ok(fake, cache, monkeypatch, capsys):
+    _doctor_world(monkeypatch, cache)
+    _no_probe(monkeypatch)
+    fake.add("PAGE0001", "https://ok.example/", "Fine")
+    browser.cmd_doctor(fake.port)
+    assert "✅ context-less targets: 0" in capsys.readouterr().out
+
+
+def test_doctor_contextless_inventory_unavailable(fake, cache, monkeypatch, capsys):
+    _doctor_world(monkeypatch, cache)
+    _no_probe(monkeypatch)
+    fake.add("PAGE0001", "https://ok.example/", "Fine")
+    fake.get_targets_fail = True
+    browser.cmd_doctor(fake.port)
+    assert "⚠ context-less targets: inventory unavailable" in capsys.readouterr().out
+
+
+def test_doctor_wedged_tab_still_prints_the_contextless_inventory(
+    fake, cache, monkeypatch, capsys
+):
+    _doctor_world(monkeypatch, cache)
+    probes = _no_probe(monkeypatch)
+    fake.add("SILENT01", HUNG_URL, HUNG_TITLE, mode="silent")
+    fake.add(
+        "ZOMBIE01", "https://sw.example/sw.js", "", type="service_worker", context=None
+    )
+    rc = browser.cmd_doctor(fake.port)
+    out = capsys.readouterr().out
+    assert rc == 1 and not probes
+    assert "❌ tab responsiveness" in out
+    assert "⚠ context-less targets: 1 without a browser context" in out
+    assert out.index("context-less targets") < out.index("tab responsiveness")
+    assert "LEAKTOKEN" not in out
+
+
 # --- open -N / eval -T / close (tp#786) ----------------------------------------
 # A caller owns its tab by CDP target id: `open -N` creates it over raw CDP and
 # prints the id, `eval -T` evaluates in exactly that target, `close -i` closes

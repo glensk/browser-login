@@ -289,6 +289,8 @@ and is unsafe from an agent session. `doctor` certifies the whole stack: record 
 attached clients, and a bounded rAF/click/screenshot probe on a disposable
 `data:` tab, asserting the frontmost app and window z-order are unchanged
 afterwards.
+It also lists every context-less target (no `browserContextId`, origin only) as ⚠ —
+raw Playwright clients die on attaching to one; `down && up` clears them.
 
 The record says what the browser is doing NOW; the **journal**
 (`~/.cache/claude-browser/journal.jsonl`, per instance, mode 0600) says who did
