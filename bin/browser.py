@@ -40,9 +40,10 @@ Generic lifecycle:
             — with pid, parent chain and argv.
   doctor    Full health check: the lifecycle record, client coordination, and a
             drivability probe (rAF/click/screenshot) on a disposable tab.
-  register-exec [-t NAME] -- CMD ARGS…
+  register-exec [-t NAME] [-d] -- CMD ARGS…
             Run a long-lived CDP client (e.g. the Playwright MCP server) as a
             REGISTERED client: the registration lives exactly as long as CMD.
+            Its --cdp-endpoint goes through a filtering relay (-d: direct).
   down [-f|--force] [-F|--force-maintenance]
             Quit the shared browser. Waits for registered CDP clients to drain
             and refuses while one stays attached (-f/--force stops anyway —
@@ -162,6 +163,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import logging
 import os
 import queue
 import re
@@ -1230,13 +1232,22 @@ def parse_args() -> argparse.Namespace:
         "register-exec",
         help="Run CMD as a REGISTERED CDP client: hold a registry registration "
         "for exactly as long as CMD runs (for long-lived clients like the "
-        "Playwright MCP server). Usage: register-exec [-t NAME] -- CMD ARGS…",
+        "Playwright MCP server). Usage: register-exec [-t NAME] [-d] -- CMD ARGS…",
     )
     pre.add_argument(
         "-t",
         "--tool",
         default="wrapped",
         help="Tool name recorded in the registration (default: wrapped).",
+    )
+    pre.add_argument(
+        "-d",
+        "--direct",
+        action="store_true",
+        help="Pass CMD's --cdp-endpoint through unchanged. Default: an endpoint "
+        "naming this instance is pointed at a 127.0.0.1 relay that hides "
+        "targets without a browser context (zombie service workers kill "
+        "Playwright's attach).",
     )
     pre.add_argument(
         "cmd_",  # NOT "cmd" — that would clobber the subparsers' dest="cmd"
@@ -5803,8 +5814,15 @@ def cmd_clients(port: int) -> int:
     return 0
 
 
-def cmd_register_exec(port: int, tool: str, cmd: list[str]) -> int:
+def cmd_register_exec(
+    port: int, tool: str, cmd: list[str], direct: bool = False
+) -> int:
     """Run CMD as a registered CDP client; exit with CMD's exit code.
+
+    CDP RELAY: a ``--cdp-endpoint`` argument naming this instance is pointed
+    at a `_CdpEndpointRelay` the wrapper runs for as long as CMD does (unless
+    `direct`): a target without a browser context (a zombie service worker)
+    kills Playwright's driver on every direct attach, the relay hides it.
 
     For long-lived clients this script cannot instrument from the inside —
     above all the Playwright MCP server, which otherwise shows up as an
@@ -5855,22 +5873,28 @@ def cmd_register_exec(port: int, tool: str, cmd: list[str]) -> int:
             "cwd": _opener_identity()["cwd"],
         },
     )
+    cmd, relay = (cmd, None) if direct else _exec_cdp_relay(cmd, port)
     try:
         # Own process group (not a new session: the controlling terminal and
         # stdio stay as they were) — what the pause protocol stops as a whole.
         proc = subprocess.Popen(cmd, process_group=0)  # pylint: disable=consider-using-with
     except OSError as exc:
         reg.release()
+        if relay is not None:
+            relay.close()
         return _fail(f"register-exec: cannot start {cmd[0]!r}: {exc}")
     reg.update(
         child_pid=proc.pid,
         child_pgid=proc.pid,
         child_start_time=_proc_lstart(proc.pid),
+        cdp_relay=relay.http_url if relay is not None else None,
     )
     try:
         return wrapper.run(reg, proc)
     finally:
         reg.release()
+        if relay is not None:
+            relay.close()
 
 
 # How often a register-exec wrapper looks at its child and its pause state.
@@ -6203,6 +6227,13 @@ def cmd_down(port: int, force: bool = False, force_maintenance: bool = False) ->
 CONTEXTLESS_CHECK_BUDGET_S = 3.0
 # Command ids the relay sends upstream on its own (Playwright counts up from 1).
 RELAY_ID_BASE = 2_000_000_000
+# The relay's websockets logger stays silent: a `register-exec` wrapper shares
+# its stderr with the wrapped MCP server.
+_RELAY_LOG = logging.getLogger("browser.cdp_relay")
+_RELAY_LOG.addHandler(logging.NullHandler())
+_RELAY_LOG.propagate = False
+# How long the endpoint relay waits for the browser's own /json/version.
+RELAY_HTTP_TIMEOUT_S = 3.0
 
 
 def _is_contextless(info: object) -> bool:
@@ -6317,23 +6348,36 @@ class _CdpAttachRelay:
             compression=None,
             max_size=None,  # a CDP command or reply can be big
             ping_interval=None,
+            process_request=self._http,
+            logger=_RELAY_LOG,
         )
-        port = self.server.socket.getsockname()[1]
+        self.own_port = int(self.server.socket.getsockname()[1])
         path = urllib.parse.urlsplit(upstream).path
-        self.ws_url = f"ws://127.0.0.1:{port}{path}"
+        self.ws_url = f"ws://127.0.0.1:{self.own_port}{path}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self) -> None:
         with contextlib.suppress(Exception):
             self.server.shutdown()
 
+    def _http(self, _connection: Any, _request: Any) -> Any:
+        """A plain HTTP request: None = go on with the websocket handshake."""
+        return None
+
+    def _upstream_url(self) -> str | None:
+        """The browser websocket one new connection is relayed to."""
+        return self.upstream
+
     def _handle(self, client: Any) -> None:
         from websockets.exceptions import ConnectionClosed
         from websockets.sync.client import connect as ws_connect
 
+        target = self._upstream_url()
+        if target is None:
+            return  # browser down: the client sees its connection close
         try:
             upstream = ws_connect(
-                self.upstream,
+                target,
                 open_timeout=10.0,
                 proxy=None,  # 127.0.0.1 only — never route through $ALL_PROXY
                 compression=None,
@@ -6379,6 +6423,101 @@ class _CdpAttachRelay:
 
 # One relay per browser endpoint and process (`_connect` may run repeatedly).
 _ATTACH_RELAYS: dict[str, _CdpAttachRelay] = {}
+
+
+class _CdpEndpointRelay(_CdpAttachRelay):
+    """The filtering relay as a whole CDP endpoint for a long-lived client
+    (`register-exec`, above all the Playwright MCP server): ``http_url``
+    answers ``GET /json/version`` with the browser's own reply, its
+    ``webSocketDebuggerUrl`` pointing back at the relay, and every websocket
+    is relayed to the browser websocket read anew per connection — so the
+    relay outlives a browser restart, and a zombie that appears while the
+    client runs cannot kill its next attach."""
+
+    def __init__(self, port: int) -> None:
+        self.port = port
+        super().__init__(f"ws://127.0.0.1:{port}/devtools/browser")
+        self.http_url = f"http://127.0.0.1:{self.own_port}"
+
+    def _upstream_url(self) -> str | None:
+        return _browser_ws_url(self.port, timeout=RELAY_HTTP_TIMEOUT_S)
+
+    def _http(self, connection: Any, request: Any) -> Any:
+        from http import HTTPStatus
+
+        if str(request.headers.get("Upgrade", "")).lower() == "websocket":
+            return None
+        path = urllib.parse.urlsplit(request.path).path.rstrip("/")
+        if path != "/json/version":
+            return connection.respond(
+                HTTPStatus.NOT_FOUND, "relay: /json/version only\n"
+            )
+        ver = _cdp_get(self.port, "/json/version", timeout=RELAY_HTTP_TIMEOUT_S)
+        ws = ver.get("webSocketDebuggerUrl") if isinstance(ver, dict) else None
+        if not isinstance(ver, dict) or not isinstance(ws, str) or not ws:
+            return connection.respond(HTTPStatus.BAD_GATEWAY, "browser is down\n")
+        own_ws = f"ws://127.0.0.1:{self.own_port}{urllib.parse.urlsplit(ws).path}"
+        resp = connection.respond(
+            HTTPStatus.OK, json.dumps({**ver, "webSocketDebuggerUrl": own_ws})
+        )
+        del resp.headers["Content-Type"]
+        resp.headers["Content-Type"] = "application/json; charset=UTF-8"
+        return resp
+
+
+CDP_ENDPOINT_FLAG = "--cdp-endpoint"
+
+
+def _relay_cdp_endpoint(
+    cmd: Sequence[str], port: int, endpoint: str | None
+) -> tuple[list[str], bool]:
+    """`cmd` with every ``--cdp-endpoint URL`` / ``--cdp-endpoint=URL`` that
+    names this instance (127.0.0.1 or localhost on `port`, http or ws) pointed
+    at `endpoint`; and whether there was one. `endpoint` None only detects."""
+
+    def ours(value: str) -> bool:
+        try:
+            parts = urllib.parse.urlsplit(value)
+            return (
+                parts.scheme in ("http", "ws")
+                and parts.hostname in ("127.0.0.1", "localhost")
+                and parts.port == port
+            )
+        except ValueError:
+            return False
+
+    out: list[str] = []
+    found = False
+    prev = ""
+    for arg in cmd:
+        new = arg
+        if prev == CDP_ENDPOINT_FLAG and ours(arg):
+            found, new = True, endpoint or arg
+        elif arg.startswith(CDP_ENDPOINT_FLAG + "=") and ours(arg.split("=", 1)[1]):
+            found, new = True, f"{CDP_ENDPOINT_FLAG}={endpoint or arg.split('=', 1)[1]}"
+        out.append(new)
+        prev = arg
+    return out, found
+
+
+def _exec_cdp_relay(
+    cmd: list[str], port: int
+) -> tuple[list[str], _CdpEndpointRelay | None]:
+    """`register-exec`'s command with its ``--cdp-endpoint`` behind a
+    `_CdpEndpointRelay`, and that relay; unchanged and None when the command
+    names no endpoint of this instance or the relay cannot start (⚠ on
+    stderr — never stdout, the MCP protocol's channel)."""
+    if not _relay_cdp_endpoint(cmd, port, None)[1]:
+        return cmd, None
+    try:
+        relay = _CdpEndpointRelay(port)
+    except (OSError, ImportError) as exc:
+        print(
+            f"⚠ register-exec: no CDP relay ({exc}); {cmd[0]} attaches directly.",
+            file=sys.stderr,
+        )
+        return cmd, None
+    return _relay_cdp_endpoint(cmd, port, relay.http_url)[0], relay
 
 
 def _attach_endpoint(port: int) -> str:
@@ -19135,7 +19274,10 @@ def _builtin_prove_isolated(
     shared jar is not touched."""
     pw, browser = _connect(port)
     try:
-        ctx = browser.new_context()
+        # No service worker: one still running when the context is disposed
+        # can outlive it as a target without a browser context, which kills
+        # every later direct Playwright attach (see `_CdpAttachRelay`).
+        ctx = browser.new_context(service_workers="block")
         try:
             ctx.add_cookies(
                 [
@@ -23820,7 +23962,7 @@ def _dispatch(args: argparse.Namespace, port: int) -> int:  # pylint: disable=to
     if args.cmd == "cookie-rollback":
         return cmd_cookie_rollback(port, args.backup, args.list)
     if args.cmd == "register-exec":
-        return cmd_register_exec(port, args.tool, args.cmd_)
+        return cmd_register_exec(port, args.tool, args.cmd_, direct=args.direct)
     if args.cmd == "down":
         return cmd_down(port, args.force, getattr(args, "force_maintenance", False))
     if args.cmd == "open":

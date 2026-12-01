@@ -243,7 +243,13 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   disposed context) kills Playwright's driver on attach: `_connect` checks
   `Target.getTargets` first and then attaches through `_CdpAttachRelay`
   (127.0.0.1, hides only that browser-level `Target.attachedToTarget` and
-  detaches its session), so no restart is needed for it.
+  detaches its session), so no restart is needed for it. `register-exec`
+  points a `--cdp-endpoint` naming its instance at a `_CdpEndpointRelay`
+  (always on, `-d` opts out) that serves `/json/version` and reads the browser
+  websocket per connection, so a Playwright MCP server's (re)attach survives a
+  zombie too. A throwaway `new_context()` in this repo blocks service workers
+  (`service_workers="block"`): a worker still running when its context is
+  disposed is the suspected zombie source.
 - **Every unattended `login`/`logged-in` runs under a `LoginDeadline`**
   (tp#843): armed at the top of `cmd_login`/`cmd_logged_in` unless the process
   owns a live maintenance record (`_maint_owner()` — guided logins are never
