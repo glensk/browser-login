@@ -28,7 +28,6 @@ import os
 import signal
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -154,32 +153,40 @@ def test_marker_owner_dead_reused_and_ps_failure(monkeypatch):
     assert browser._marker_owner_state(_v2(os.getpid(), LSTART)) == "unknown"
 
 
-def test_late_listing_within_the_poll_is_bound_and_closed(fake, cache, monkeypatch):
-    fake.create_stall = True  # no reply, no target — the tab shows up late
+def test_late_listing_within_the_poll_is_bound_and_closed_counted(
+    fake, cache, monkeypatch
+):
     monkeypatch.setattr(browser, "OWNED_CREATE_BUDGET_S", 0.3)
-    monkeypatch.setattr(browser, "OWNED_CREATE_POLL_S", 3.0)
+    monkeypatch.setattr(browser, "OWNED_CREATE_POLL_S", 30.0)
+    created: list[tuple[str, str, float]] = []
+
+    def lost_reply(ws_url: str, url: str, budget: float) -> None:
+        created.append((ws_url, url, budget))
+
+    monkeypatch.setattr(browser, "_cdp_create_background_target", lost_reply)
+    real_marker_target = browser._marker_target
+    markers: list[str] = []
     late: list[str] = []
 
-    def appear() -> None:
-        stop = time.monotonic() + 5.0
-        while not fake.create_params and time.monotonic() < stop:
-            time.sleep(0.02)
-        time.sleep(0.8)  # after the reply budget, inside the poll
-        fake.add("LATE0001", str(fake.create_params[0]["url"]))
-        late.append("LATE0001")
+    def spy(port: int, marker: str) -> str | None:
+        markers.append(marker)
+        if len(markers) == 2:  # the tab is listed on the poll's second look
+            fake.add("LATE0001", browser._owned_marker_url(marker))
+            late.append("LATE0001")
+        return real_marker_target(port, marker)
 
-    th = threading.Thread(target=appear, daemon=True)
-    th.start()
+    monkeypatch.setattr(browser, "_marker_target", spy)
     with pytest.raises(browser.OwnedTabError, match="did not answer"):
         with browser._owned_background_page(fake.port):
             pytest.fail("a lost reply's tab must never be used")
-    th.join(5.0)
+    assert len(created) == 1 and created[0][2] == 0.3
+    assert len(markers) >= 2
+    assert created[0][1] == browser._owned_marker_url(markers[0])
     assert late == ["LATE0001"]
     assert "LATE0001" in fake.closed and "LATE0001" not in fake.targets
     assert KEEP in fake.targets
     assert not [n for n in _ledgers(cache) if n.endswith(".json")]
-    url = str(fake.create_params[0]["url"])
-    assert browser._marker_owner(url[len(browser.OWNED_MARKER_PREFIX) :]) is not None
+    assert browser._marker_owner(markers[0]) is not None
 
 
 def test_no_listing_within_the_poll_drops_the_entry(fake, cache, monkeypatch):
