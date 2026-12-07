@@ -183,7 +183,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple, NoReturn
+from typing import Any, Literal, NamedTuple, NoReturn
 
 # The broker package (repo root) is the one home of the TOTP, Keycloak-submit
 # and identity-provider helpers; browser.py reuses them instead of copies.
@@ -1069,6 +1069,41 @@ def _add_close_parser(sub: Any) -> argparse.ArgumentParser:
     return pcl
 
 
+def _add_status_parser(sub: Any) -> None:
+    """`status` and its flags (`-f`, `-p`, `-a`)."""
+    pst = sub.add_parser(
+        "status",
+        help="Show CDP health, version, open tabs (origins only), and the lifecycle "
+        "record.",
+    )
+    pst.add_argument(
+        "-f",
+        "--full-urls",
+        action="store_true",
+        help="print each tab's full URL — path, query and fragment. UNSAFE from an "
+        "agent session: in-flight auth tabs carry codes/tokens and status output "
+        "lands in logs and LLM transcripts. Default: origin only.",
+    )
+    pst.add_argument(
+        "-p",
+        "--probe",
+        action="store_true",
+        help="also probe every tab over raw CDP (read-only Runtime.evaluate('1'), "
+        f"{PROBE_BUDGET_S:g}s budget) and mark the ones that answer nothing: "
+        "'⚠ unresponsive' (such a tab blocks every Playwright attach — see "
+        "close-hung) or '? indeterminate'. Exit 1 when the tab list is unreadable.",
+    )
+    pst.add_argument(
+        "-a",
+        "--availability",
+        action="store_true",
+        help='print ONE JSON object {"state": "up|down|unresponsive", "mode": '
+        '"headless|headed|null"} and exit 0 up / 1 down / 76 unresponsive (CDP '
+        f"listens but did not answer within {CDP_LIVENESS_BUDGET_S:g}s). No tab "
+        "listing, no client registration, no lifecycle action. For scripts.",
+    )
+
+
 def parse_args() -> argparse.Namespace:
     """Parse args before any heavy import so ``-h`` is instant."""
     p = argparse.ArgumentParser(
@@ -1139,28 +1174,7 @@ def parse_args() -> argparse.Namespace:
         help="No-op, kept for compatibility: `up` is always headless. "
         "($CLAUDE_BROWSER_HEADLESS is ignored too.)",
     )
-    pst = sub.add_parser(
-        "status",
-        help="Show CDP health, version, open tabs (origins only), and the lifecycle "
-        "record.",
-    )
-    pst.add_argument(
-        "-f",
-        "--full-urls",
-        action="store_true",
-        help="print each tab's full URL — path, query and fragment. UNSAFE from an "
-        "agent session: in-flight auth tabs carry codes/tokens and status output "
-        "lands in logs and LLM transcripts. Default: origin only.",
-    )
-    pst.add_argument(
-        "-p",
-        "--probe",
-        action="store_true",
-        help="also probe every tab over raw CDP (read-only Runtime.evaluate('1'), "
-        f"{PROBE_BUDGET_S:g}s budget) and mark the ones that answer nothing: "
-        "'⚠ unresponsive' (such a tab blocks every Playwright attach — see "
-        "close-hung) or '? indeterminate'. Exit 1 when the tab list is unreadable.",
-    )
+    _add_status_parser(sub)
     pch = sub.add_parser(
         "close-hung",
         help="Close tabs whose renderer answers no CDP command (they block every "
@@ -1886,8 +1900,85 @@ def _ensure_page_target(port: int, timeout: float = 5.0) -> None:
         os.close(fd)  # releases the flock
 
 
+# CDP liveness (tp#3206). Only a REFUSED connection proves the browser is
+# down; a timeout, reset or unreadable answer is a busy/overloaded (or wedged)
+# Chromium, retried with growing per-try timeouts inside one budget and then
+# called "unresponsive". Destructive or launching paths act only on "down".
+Liveness = Literal["up", "down", "unresponsive"]
+CDP_LIVENESS_TRIES_S = (2.0, 4.0, 8.0)
+CDP_LIVENESS_BUDGET_S = 15.0
+
+
+def _conn_refused(exc: BaseException) -> bool:
+    """True when `exc` is a refused connection, bare or as a `URLError` reason."""
+    return isinstance(exc, ConnectionRefusedError) or isinstance(
+        getattr(exc, "reason", None), ConnectionRefusedError
+    )
+
+
+def _cdp_probe_once(port: int, timeout: float) -> Liveness:
+    """ONE ``/json/version`` GET classified: a JSON object = ``up``, refused =
+    ``down``, anything else (timeout, reset, HTTP error, unparsable) =
+    ``unresponsive``."""
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/json/version", timeout=timeout
+        ) as r:
+            ver: object = json.loads(r.read().decode())
+    except (OSError, ValueError) as exc:  # URLError is an OSError
+        return "down" if _conn_refused(exc) else "unresponsive"
+    return "up" if isinstance(ver, dict) else "unresponsive"
+
+
+def _cdp_liveness(port: int, budget_s: float = CDP_LIVENESS_BUDGET_S) -> Liveness:
+    """``up`` / ``down`` / ``unresponsive`` for the CDP endpoint on `port`.
+
+    Tries ``/json/version`` with per-try timeouts 2, 4, 8 s, each cut to what
+    is left of `budget_s` (default 15 s); the first ``up`` or ``down`` wins,
+    a budget spent on non-answers is ``unresponsive``. Module-level on purpose:
+    tests stub it like `_is_up`.
+    """
+    deadline = time.monotonic() + budget_s
+    for per_try in CDP_LIVENESS_TRIES_S:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        verdict = _cdp_probe_once(port, min(per_try, left))
+        if verdict != "unresponsive":
+            return verdict
+    return "unresponsive"
+
+
 def _is_up(port: int) -> bool:
-    return _cdp_get(port, "/json/version") is not None
+    """The quick bool probe (one 2 s try): the single stubbable seam of every
+    `_is_up` caller. False also on a busy browser — a destructive or
+    launching path asks `_cdp_liveness` for a confirmed ``down``."""
+    return _cdp_liveness(port, budget_s=2.0) == "up"
+
+
+def _unresponsive_line(port: int, budget_s: float = CDP_LIVENESS_BUDGET_S) -> str:
+    """The one-line report of an ``unresponsive`` verdict (never restarts)."""
+    return (
+        f"? Shared browser is UNRESPONSIVE (CDP on port {port} did not answer "
+        f"within {budget_s:g}s) — not restarted"
+    )
+
+
+def _require_up(port: int) -> Liveness:
+    """The gate of a path that needs a live browser: ``up``, else exit — 1 on
+    a confirmed ``down`` (today's message), `UNRESPONSIVE_RC` (76) on
+    ``unresponsive``. Never starts or restarts anything."""
+    verdict = _cdp_liveness(port)
+    if verdict == "down":
+        sys.exit("Shared browser is down. Run: browser.py up")
+    if verdict == "unresponsive":
+        print(
+            f"Shared browser did not answer CDP within {CDP_LIVENESS_BUDGET_S:g}s "
+            "(busy or overloaded, not down) — not restarted; retry later",
+            file=sys.stderr,
+        )
+        sys.exit(UNRESPONSIVE_RC)
+    return verdict
 
 
 # ---------------------------------------------------------------------------
@@ -3349,7 +3440,9 @@ def _shutdown_browser(port: int, rec: dict | None = None) -> bool:
     rec = _lifecycle_read() if rec is None else rec
     pid = _validated_root_pid(rec)
     start = time.monotonic()
-    if _is_up(port):
+    # Skip the graceful close only on a CONFIRMED down (tp#3206): a busy
+    # browser still gets its Browser.close attempt before any signal.
+    if _is_up(port) or _cdp_liveness(port, budget_s=6.0) != "down":
         _cdp_browser_close(port)
     if not _wait_for_roots_gone(port, 5.0):
         if pid is not None:
@@ -3383,6 +3476,11 @@ def _launch_guard(port: int) -> str | None:
     if roots:
         pids = ", ".join(str(p) for p in roots)
         return f"a root browser process for this profile is still alive (pid(s) {pids})"
+    if _cdp_liveness(port) == "unresponsive":  # tp#3206: launch only on a down
+        return (
+            f"CDP on port {port} listens but did not answer within "
+            f"{CDP_LIVENESS_BUDGET_S:g}s (busy or wedged, not down)"
+        )
     lock, target = _singleton_lock()
     if os.path.lexists(lock):
         if not _singleton_lock_stale(target, port):
@@ -4277,7 +4375,10 @@ def _established_cdp_clients(port: int) -> list[tuple[int, str]] | None:
     except (OSError, subprocess.SubprocessError):
         return None
     if not res.stdout.strip():
-        return None if _is_up(port) else []
+        # [] only on a CONFIRMED down; a busy endpoint is unverifiable (tp#3206).
+        if _is_up(port) or _cdp_liveness(port, budget_s=2.0) != "down":
+            return None
+        return []
     commands: dict[int, str] = {}
     clients: set[int] = set()
     listening = False
@@ -4533,6 +4634,10 @@ PROBE_BACKGROUND_ENV = "CLAUDE_BROWSER_PROBE_BACKGROUND"
 # Exit code while a guided login owns the browser (EX_TEMPFAIL): "busy, retry
 # later" — never "not logged in" (2), so checks skip instead of logging in.
 BUSY_RC = 75
+# Exit code of a CDP endpoint that listens but did not answer within the
+# liveness budget (tp#3206): busy or overloaded, NOT down — never restarted.
+# Distinct from BUSY_RC, whose consumers reword it as "a guided login".
+UNRESPONSIVE_RC = 76
 # Exit codes of a `login`/`logged-in` whose LoginDeadline fired (tp#843): 124 =
 # timed out, every tab it owned confirmed closed (agent-login retries a login
 # once, after a failed check); 125 = timed out, tab cleanup NOT confirmed (no
@@ -5080,6 +5185,9 @@ def cmd_up(port: int, headless: bool = True) -> int:  # pylint: disable=unused-a
     running = _browser_mode(port)
     if running is not None:
         return _up_running(port, running, want)
+    if _cdp_liveness(port) == "unresponsive":  # tp#3206: never launch over it
+        print(_unresponsive_line(port), file=sys.stderr)
+        return UNRESPONSIVE_RC
     reason = _launch_context()
     if reason is not None:
         return _launchd_refusal(reason)
@@ -5146,6 +5254,9 @@ def _relaunch_from_terminal(port: int, why: str) -> int:
     _journal("relaunch_launchd", phase="end", result=rc)
     if rc == 0:
         return 0
+    if _browser_mode(port) is None and _cdp_liveness(port) == "unresponsive":
+        print(_unresponsive_line(port), file=sys.stderr)
+        return UNRESPONSIVE_RC
     if _browser_mode(port) is not None:
         print(
             f"❌ relaunch not done (exit {rc}); the browser stays up WITHOUT LAN "
@@ -5155,6 +5266,16 @@ def _relaunch_from_terminal(port: int, why: str) -> int:
         )
         return 0
     return rc
+
+
+def _no_mode_refusal(port: int, down_msg: str) -> int:
+    """`switch` found no running mode: `UNRESPONSIVE_RC` with the
+    UNRESPONSIVE line when CDP listens but does not answer (tp#3206), else
+    `down_msg` (exit 1) — only a confirmed down is reported as down."""
+    if _cdp_liveness(port) == "unresponsive":
+        print(_unresponsive_line(port), file=sys.stderr)
+        return UNRESPONSIVE_RC
+    return _fail(down_msg)
 
 
 def _switch_recheck(
@@ -5175,7 +5296,9 @@ def _switch_recheck(
         return 0
     live = _browser_mode(port)
     if live is None:
-        return _fail("Nothing to switch — the shared browser went down meanwhile.")
+        return _no_mode_refusal(
+            port, "Nothing to switch — the shared browser went down meanwhile."
+        )
     if live == target and relaunch:
         if _browser_launchd_rooted(port) is not None:
             return None
@@ -5267,9 +5390,10 @@ def cmd_switch(  # pylint: disable=too-many-arguments
         _desired_mode_write()
     live = _browser_mode(port)
     if live is None:
-        return _fail(
+        return _no_mode_refusal(
+            port,
             "Nothing to switch — the shared browser is down. Run: "
-            f"{_instance_prefix(INSTANCE)}browser.py up"
+            f"{_instance_prefix(INSTANCE)}browser.py up",
         )
     if live == target and not relaunch:
         healed = _heal_running_record(port, live)
@@ -5351,6 +5475,16 @@ def _print_lifecycle(port: int) -> None:
 PROBE_MARKS = {"unresponsive": "  ⚠ unresponsive", "indeterminate": "  ? indeterminate"}
 
 
+def cmd_status_availability(port: int) -> int:
+    """`status -a`: ONE JSON object ``{"state", "mode"}`` for machine callers
+    (agent-login). Exit 0 up, 1 down, 76 (`UNRESPONSIVE_RC`) unresponsive. No
+    tab listing, no registration, no lifecycle read or action (tp#3206)."""
+    state = _cdp_liveness(port)
+    mode = _browser_mode(port) if state == "up" else None
+    print(json.dumps({"state": state, "mode": mode}))
+    return {"up": 0, "down": 1}.get(state, UNRESPONSIVE_RC)
+
+
 def cmd_status(port: int, full_urls: bool = False, probe: bool = False) -> int:
     """Print CDP health, browser version, open tabs, and the lifecycle state.
 
@@ -5359,18 +5493,27 @@ def cmd_status(port: int, full_urls: bool = False, probe: bool = False) -> int:
     token in the path/query (tp#365). ``full_urls`` is the human opt-in.
     ``probe`` adds `_probe_targets`' verdict to each tab line (registered as a
     client for the probe's lifetime); without it `status` stays HTTP-only.
+    A CDP endpoint that listens but does not answer within the liveness
+    budget is UNRESPONSIVE (exit 76), never reported down (tp#3206); the
+    lifecycle checks are skipped then — they need CDP and would call it a crash.
     """
-    if probe:
-        return _cmd_status_probe(port, full_urls)
-    ver = _cdp_get(port, "/json/version")
-    if ver is None:
+    state = _cdp_liveness(port)
+    if state == "unresponsive":
+        print(_unresponsive_line(port))
+        return UNRESPONSIVE_RC
+    ver = _cdp_get(port, "/json/version") if state == "up" else None
+    if state == "down":
         print(
             f"✗ Shared browser is DOWN (no CDP on http://localhost:{port}). "
             f"Run: {_instance_prefix(INSTANCE)}browser.py up"
         )
         _print_lifecycle(port)
         return 1
-    assert isinstance(ver, dict)
+    if not isinstance(ver, dict):  # answered the liveness probe, then not
+        print(_unresponsive_line(port))
+        return UNRESPONSIVE_RC
+    if probe:
+        return _cmd_status_probe(port, full_urls)
     mode = _browser_mode(port) or "?"
     print(f"✓ Up — {ver.get('Browser')} ({mode}) | CDP http://localhost:{port}")
     tabs = _cdp_get(port, "/json/list")
@@ -5384,9 +5527,8 @@ def cmd_status(port: int, full_urls: bool = False, probe: bool = False) -> int:
 
 
 def _cmd_status_probe(port: int, full_urls: bool) -> int:
-    """`status -p`: the tab list with a responsiveness mark per tab."""
-    if _cdp_get(port, "/json/version") is None:
-        return cmd_status(port, full_urls)  # the DOWN report, exit 1
+    """`status -p`: the tab list with a responsiveness mark per tab. Called
+    by `cmd_status` once the browser answered (down/unresponsive report there)."""
     release = _registry_register("browser.py", _purpose(), port)
     try:
         report = _probe_targets(port)
@@ -16997,10 +17139,9 @@ def _sweep_endpoint(port: int, budget_s: float) -> tuple[str, str | None]:
         ) as r:
             ver: object = json.loads(r.read().decode())
     except (OSError, ValueError) as exc:  # URLError is an OSError
-        refused = isinstance(exc, ConnectionRefusedError) or isinstance(
-            getattr(exc, "reason", None), ConnectionRefusedError
-        )
-        return ("down" if refused else f"no endpoint answer ({_exc_line(exc)})"), None
+        if _conn_refused(exc):
+            return "down", None
+        return f"no endpoint answer ({_exc_line(exc)})", None
     url = ver.get("webSocketDebuggerUrl") if isinstance(ver, dict) else None
     if isinstance(url, str) and url:
         return "ok", url
@@ -21908,8 +22049,8 @@ def _assisted_precheck(tty: Any, port: int, req: GuidedRequest) -> int | None:
             file=sys.stderr,
         )
         return 2
-    if not _is_up(port) and cmd_up(port) != 0:
-        return 1
+    if not _is_up(port) and (up_rc := cmd_up(port)) != 0:
+        return UNRESPONSIVE_RC if up_rc == UNRESPONSIVE_RC else 1
     if _guided_probe(port, req.site):
         print(
             f"✅ {req.site}: the shared Chromium is already logged in — nothing to do"
@@ -24069,6 +24210,8 @@ def _dispatch(args: argparse.Namespace, port: int) -> int:  # pylint: disable=to
             _reap_after_up(port)
         return rc
     if args.cmd == "status":
+        if args.availability:
+            return cmd_status_availability(port)
         if args.probe:
             return cmd_status(port, args.full_urls, probe=True)
         return cmd_status(port, args.full_urls)

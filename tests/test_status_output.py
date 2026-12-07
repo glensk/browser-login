@@ -28,6 +28,7 @@ from __future__ import annotations
 # pylint: disable=missing-function-docstring,missing-class-docstring,import-error
 # pylint: disable=unused-argument
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -132,6 +133,11 @@ def _stub_cdp(monkeypatch, targets: list[dict[str, object]] | None):
         raise AssertionError(path)
 
     monkeypatch.setattr(browser, "_cdp_get", cdp_get)
+    monkeypatch.setattr(
+        browser,
+        "_cdp_liveness",
+        lambda port, budget_s=15.0: "down" if targets is None else "up",
+    )
     monkeypatch.setattr(browser, "_browser_mode", lambda port: "headed")
     monkeypatch.setattr(browser, "_print_lifecycle", lifecycle_calls.append)
     return lifecycle_calls
@@ -220,6 +226,56 @@ def test_status_when_cdp_is_down(monkeypatch, capsys):
     assert calls == [PORT]
 
 
+def _stub_liveness(monkeypatch, verdict: str) -> list[int]:
+    """CDP answers the liveness probe with `verdict`; nothing else may run."""
+    lifecycle_calls: list[int] = []
+    monkeypatch.setattr(browser, "_cdp_liveness", lambda port, budget_s=15.0: verdict)
+    monkeypatch.setattr(
+        browser, "_cdp_get", lambda *a, **k: pytest.fail("no CDP read past the gate")
+    )
+    monkeypatch.setattr(browser, "_print_lifecycle", lifecycle_calls.append)
+    monkeypatch.setattr(
+        browser, "_registry_register", lambda *a, **k: pytest.fail("no registration")
+    )
+    return lifecycle_calls
+
+
+@pytest.mark.parametrize("probe", [False, True])
+def test_status_when_cdp_is_unresponsive(monkeypatch, capsys, probe):
+    """tp#3206: a busy browser is UNRESPONSIVE (76), never DOWN — also `-p`."""
+    calls = _stub_liveness(monkeypatch, "unresponsive")
+    assert browser.cmd_status(PORT, probe=probe) == browser.UNRESPONSIVE_RC == 76
+    out = capsys.readouterr().out
+    assert out.splitlines() == [
+        f"? Shared browser is UNRESPONSIVE (CDP on port {PORT} did not answer "
+        "within 15s) — not restarted"
+    ]
+    assert "DOWN" not in out and _tab_lines(out) == []
+    assert not calls  # the lifecycle checks need CDP: skipped
+
+
+def test_status_probe_when_cdp_is_down(monkeypatch, capsys):
+    calls = _stub_liveness(monkeypatch, "down")
+    assert browser.cmd_status(PORT, probe=True) == 1
+    assert capsys.readouterr().out.startswith("✗ Shared browser is DOWN")
+    assert calls == [PORT]
+
+
+@pytest.mark.parametrize(
+    ("verdict", "mode", "rc"),
+    [("up", "headed", 0), ("down", None, 1), ("unresponsive", None, 76)],
+)
+def test_status_availability_json(monkeypatch, capsys, verdict, mode, rc):
+    calls = _stub_liveness(monkeypatch, verdict)
+    monkeypatch.setattr(browser, "_browser_mode", lambda port: "headed")
+    monkeypatch.setattr(sys, "argv", ["browser.py", "status", "-a"])
+    assert browser._dispatch(browser.parse_args(), PORT) == rc
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "tab" not in out
+    assert json.loads(out) == {"state": verdict, "mode": mode}
+    assert not calls
+
+
 # --- _tab_title ---------------------------------------------------------------
 
 
@@ -300,6 +356,20 @@ def test_status_parser_full_urls_flag(monkeypatch, argv, expected):
     monkeypatch.setattr(sys, "argv", argv)
     args = browser.parse_args()
     assert args.cmd == "status" and args.full_urls is expected
+
+
+@pytest.mark.parametrize(
+    "argv,expected",
+    [
+        (["browser.py", "status"], False),
+        (["browser.py", "status", "-a"], True),
+        (["browser.py", "status", "--availability"], True),
+    ],
+)
+def test_status_parser_availability_flag(monkeypatch, argv, expected):
+    monkeypatch.setattr(sys, "argv", argv)
+    args = browser.parse_args()
+    assert args.cmd == "status" and args.availability is expected
 
 
 @pytest.mark.parametrize(
