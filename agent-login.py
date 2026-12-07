@@ -1114,11 +1114,12 @@ SAFARI_ROUTES: dict[str, SafariRoute] = {
         site: SafariRoute(landing, "in_safari")
         for site, landing in (
             # tp#3205 B1 probe (2026-12-07, read-only, background tabs): no
-            # labels. abs-albert, jellyfin, navidrome-albert: Safari is sent to
-            # the Cloudflare Access 2FA page (albertha.cloudflareaccess.com),
-            # not the site's form (abs / navidrome also carry a listing
-            # identity: SAFARI_IDENTITY_READ_SAFE); homeassistant: Safari is
-            # logged in (no login page to read); immich: 502 Bad Gateway.
+            # labels. abs-albert, navidrome-albert: Safari is sent to the
+            # Cloudflare Access 2FA page (albertha.cloudflareaccess.com), not
+            # the site's form (both also carry a listing identity:
+            # SAFARI_IDENTITY_READ_SAFE); homeassistant: Safari is logged in
+            # (no login page to read); immich: 502 Bad Gateway. jellyfin:
+            # labelled in B5 (read through the B4 system PAC).
             ("abs-albert", "https://audiobookshelf.dom42.space/audiobookshelf/"),
             ("aurral", "https://aurral.dom42.space/"),
             ("calibre", "https://calibre.dom42.space/me"),

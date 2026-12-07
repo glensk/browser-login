@@ -88,6 +88,11 @@ LISTED_FILL: dict[str, dict[str, Any]] = {
     "stirling": _self_hosted("stirling.dom42.space", "/", "/login"),
     # tp#3205 B1: the self-hosted route labelled by the 2026-12-07 probe
     "syncthing-nixos": _self_hosted("syncthing.dom42.space", "/", "/"),
+    # tp#3205 B5: Jellyfin, its listing row's pre_click opens the manual form
+    "jellyfin": {
+        **_self_hosted("jellyfin.dom42.space", "/web/#/home", "/web/#/home"),
+        "pre_click": ".btnManual",
+    },
     # tp#2761: myVisana, a SaaS broker route with probe labels
     "visana": {
         "safari_fill": True,
@@ -194,6 +199,8 @@ EXPECTED: dict[str, str] = {
             "stirling",
             # tp#3205 B1: the 2026-12-07 probe's self-hosted label
             "syncthing-nixos",
+            # tp#3205 B5: Jellyfin ("Manual Login" pre-click), read via the PAC
+            "jellyfin",
             # tp#2761: myVisana (SMS code = Albert's, the run waits)
             "visana",
         ),
@@ -236,7 +243,6 @@ EXPECTED: dict[str, str] = {
             "homeassistant",
             "immich",
             "infomaniak",
-            "jellyfin",
             "navidrome-albert",
             "runai-test3",
             "smartsheet",
@@ -1344,7 +1350,12 @@ def test_b10_ships_no_labels_no_stops_and_no_identity_route() -> None:
     # tp#1644 B13 / B15: zoho-desk's and cscs' probe labels are the only ones
     assert (
         set(alsafari.BROKER_SAFARI_LABELS)
-        == B11_LABELLED | B13_LABELLED | B15_LABELLED | T2761_LABELLED | T3205_LABELLED
+        == B11_LABELLED
+        | B13_LABELLED
+        | B15_LABELLED
+        | T2761_LABELLED
+        | T3205_LABELLED
+        | T3205_B5_LABELLED
     )
     # tp#1644 B12: the SaaS sites' own stops only, none for B10's sites
     assert set(alsafari.BROKER_SAFARI_STOPS) == set(B12_STOPS)
@@ -2103,6 +2114,8 @@ B11_LABELLED = {
 }
 # tp#3205 B1: the self-hosted sites the 2026-12-07 probe could label
 T3205_LABELLED = {"syncthing-nixos"}
+# tp#3205 B5: Jellyfin, read through the system PAC (no Access page)
+T3205_B5_LABELLED = {"jellyfin"}
 B13_LABELLED = {"zoho-desk"}
 T2761_LABELLED = {"visana"}  # tp#2761: myVisana's login page, read live
 B15_LABELLED = {"cscs"}  # tp#1644 B15: the SSO batch's labels read so far
@@ -3160,12 +3173,39 @@ def test_b11_dsm_is_not_held_and_unlabelled_sites_stay_unbuilt() -> None:
         "abs-albert",
         "homeassistant",
         "immich",
-        "jellyfin",
         "navidrome-albert",
         "welib",
         "dsm-readonly",
     ):
         assert site not in alsafari.BROKER_SAFARI_LABELS
+
+
+def test_jellyfin_recipe_clicks_manual_login_then_fills_the_manual_form() -> None:
+    # tp#3205 B5: the listing's pre_click (`.btnManual`) is the when-selector,
+    # "Manual Login" the label; then the one-page manual form, its fields by id
+    row = {**BROW, "site": "jellyfin", "identity": None, **LISTED_FILL["jellyfin"]}
+    labels = alsafari.BROKER_SAFARI_LABELS["jellyfin"]
+    recipe = alsafari.broker_recipe(row, labels)
+    assert recipe is not None
+    host = "jellyfin.dom42.space"
+    assert recipe.hosts == (host,) and recipe.sentinel_host == host
+    assert recipe.start_url == row["check_url"] and not recipe.import_after
+    assert not recipe.identity
+    click, login = recipe.steps
+    assert click.kind == "click" and click.host == host
+    assert click.trigger == "Manual Login" and click.when == ".btnManual"
+    assert click.unless == 'input[type="password"]' and click.optional
+    assert login.kind == "login" and login.host == host
+    assert login.submit == "Sign In" and login.when == alsafari.ONE_PAGE_FORM
+    assert login.fields == (
+        ("--user-field", "#txtManualName"),
+        ("--pass-field", "#txtManualPassword"),
+    )
+    assert labels.albert_wait is None and not labels.post_clicks
+    assert not labels.otp_submit and "jellyfin" not in alsafari.BROKER_SAFARI_STOPS
+    # without the listing's pre_click the labels still build (no click step)
+    bare = alsafari.broker_recipe({**row, "pre_click": None}, labels)
+    assert bare is not None and [s.kind for s in bare.steps] == ["login"]
 
 
 # ---------------------------------------------------------------------------

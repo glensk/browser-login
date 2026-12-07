@@ -938,6 +938,24 @@ BROKER_SAFARI_LABELS: dict[str, BrokerLabels] = {
     # submit "Log In" (type submit). No CAPTCHA, no Access interstitial, no
     # TOTP page.
     "syncthing-nixos": BrokerLabels("one_page", pass_submit="Log In"),
+    # tp#3205 B5: Jellyfin's web client (jellyfin.dom42.space), read live
+    # (read-only, background tab) in Albert's Safari 2026-12-07 through the
+    # system PAC (B4: no Cloudflare Access on the way), on /web/#/login:
+    # "Please sign in" with a user tile, a visible "Manual Login"
+    # (`.btnManual`, the listing's pre_click) and "Forgot Password"; the
+    # `form.manualLoginForm` stays hidden until "Manual Login" is clicked. It
+    # holds `#txtManualName` (type text, no name, autocomplete username),
+    # `#txtManualPassword` (autocomplete current-password), a "remember me"
+    # checkbox (left alone), the submit "Sign In" and a cancel button. The
+    # fields are named by id, pinned to the manual form. No CAPTCHA, no
+    # TOTP page.
+    "jellyfin": BrokerLabels(
+        "one_page",
+        pass_submit="Sign In",
+        pre_click_label="Manual Login",
+        user_field="#txtManualName",
+        pass_field="#txtManualPassword",
+    ),
     # tp#2761, myVisana (my.visana.ch, Ergon Airlock IAM login app), read
     # live in Albert's logged-out Safari 2026-11-26 (German UI): ONE form on
     # my.visana.ch/auth-ui/…/web-login/password with `#username` (name
