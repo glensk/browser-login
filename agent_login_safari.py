@@ -956,6 +956,21 @@ BROKER_SAFARI_LABELS: dict[str, BrokerLabels] = {
         user_field="#txtManualName",
         pass_field="#txtManualPassword",
     ),
+    # tp#3205 B3: WeLib (welib.gl/account; welib.org redirects there), read
+    # live (read-only, background tab) in Albert's Safari 2026-12-07 after
+    # the agent logged it out (Albert's go-ahead): "Log in / Register - WeLib"
+    # shows TWO visible forms. Register (`/account/register`: `#reg_email`,
+    # `#nickname`, `#reg_password` autocomplete password, a consent checkbox,
+    # "Register") and Log in (`/account/`, POST: `#email` type email,
+    # autocomplete email; `#password` autocomplete current-password; submit
+    # "Log in"). The fields are named by id, pinned to the login form. No
+    # CAPTCHA, no shadow DOM, no TOTP page.
+    "welib": BrokerLabels(
+        "one_page",
+        pass_submit="Log in",
+        user_field="#email",
+        pass_field="#password",
+    ),
     # tp#2761, myVisana (my.visana.ch, Ergon Airlock IAM login app), read
     # live in Albert's logged-out Safari 2026-11-26 (German UI): ONE form on
     # my.visana.ch/auth-ui/…/web-login/password with `#username` (name

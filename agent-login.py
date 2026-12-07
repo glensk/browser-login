@@ -1139,7 +1139,7 @@ SAFARI_ROUTES: dict[str, SafariRoute] = {
             ("dsm-readonly", "https://synology.dom42.space/"),
             # tp#3205 B1 (2026-12-07): welib.org now redirects to welib.gl;
             # B3 (2026-12-07) moved the broker item's fill origin and check
-            # URL to welib.gl. Safari is logged in there: no labels yet.
+            # URL to welib.gl and read its labels (alsafari) logged out.
             ("welib", "https://welib.gl/account"),
         )
     },

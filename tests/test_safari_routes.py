@@ -93,6 +93,8 @@ LISTED_FILL: dict[str, dict[str, Any]] = {
         **_self_hosted("jellyfin.dom42.space", "/web/#/home", "/web/#/home"),
         "pre_click": ".btnManual",
     },
+    # tp#3205 B3: WeLib moved to welib.gl (the broker item with it)
+    "welib": _self_hosted("welib.gl", "/account", "/account"),
     # tp#2761: myVisana, a SaaS broker route with probe labels
     "visana": {
         "safari_fill": True,
@@ -201,6 +203,8 @@ EXPECTED: dict[str, str] = {
             "syncthing-nixos",
             # tp#3205 B5: Jellyfin ("Manual Login" pre-click), read via the PAC
             "jellyfin",
+            # tp#3205 B3: WeLib on welib.gl (login form beside a register form)
+            "welib",
             # tp#2761: myVisana (SMS code = Albert's, the run waits)
             "visana",
         ),
@@ -248,7 +252,6 @@ EXPECTED: dict[str, str] = {
             "smartsheet",
             "switch",
             "switch-engines",
-            "welib",
         ),
         NOT_BUILT,
     ),
@@ -1356,6 +1359,7 @@ def test_b10_ships_no_labels_no_stops_and_no_identity_route() -> None:
         | T2761_LABELLED
         | T3205_LABELLED
         | T3205_B5_LABELLED
+        | T3205_B3_LABELLED
     )
     # tp#1644 B12: the SaaS sites' own stops only, none for B10's sites
     assert set(alsafari.BROKER_SAFARI_STOPS) == set(B12_STOPS)
@@ -2116,6 +2120,8 @@ B11_LABELLED = {
 T3205_LABELLED = {"syncthing-nixos"}
 # tp#3205 B5: Jellyfin, read through the system PAC (no Access page)
 T3205_B5_LABELLED = {"jellyfin"}
+# tp#3205 B3: WeLib on welib.gl, read once Safari was logged out
+T3205_B3_LABELLED = {"welib"}
 B13_LABELLED = {"zoho-desk"}
 T2761_LABELLED = {"visana"}  # tp#2761: myVisana's login page, read live
 B15_LABELLED = {"cscs"}  # tp#1644 B15: the SSO batch's labels read so far
@@ -3174,10 +3180,30 @@ def test_b11_dsm_is_not_held_and_unlabelled_sites_stay_unbuilt() -> None:
         "homeassistant",
         "immich",
         "navidrome-albert",
-        "welib",
         "dsm-readonly",
     ):
         assert site not in alsafari.BROKER_SAFARI_LABELS
+
+
+def test_welib_recipe_fills_the_login_form_never_the_register_form() -> None:
+    # tp#3205 B3: welib.gl/account shows a register form (`#reg_email`,
+    # `#reg_password`) beside the login form: the fields are pinned by id to
+    # the login form, its submit is "Log in"
+    row = {**BROW, "site": "welib", "identity": None, **LISTED_FILL["welib"]}
+    labels = alsafari.BROKER_SAFARI_LABELS["welib"]
+    recipe = alsafari.broker_recipe(row, labels)
+    assert recipe is not None
+    host = "welib.gl"
+    assert recipe.hosts == (host,) and recipe.sentinel_host == host
+    assert recipe.start_url == "https://welib.gl/account" and not recipe.import_after
+    assert not recipe.identity
+    (login,) = recipe.steps
+    assert login.kind == "login" and login.host == host
+    assert login.submit == "Log in" and login.when == alsafari.ONE_PAGE_FORM
+    assert login.fields == (("--user-field", "#email"), ("--pass-field", "#password"))
+    assert labels.albert_wait is None and not labels.post_clicks
+    assert not labels.otp_submit and "welib" not in alsafari.BROKER_SAFARI_STOPS
+    assert al.SAFARI_ROUTES["welib"].landing == "https://welib.gl/account"
 
 
 def test_jellyfin_recipe_clicks_manual_login_then_fills_the_manual_form() -> None:
