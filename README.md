@@ -1520,6 +1520,40 @@ homeproxy down, the `; DIRECT` fallback gives today's behaviour (Access).
   `NOT in the running browser`). The broker picks its constant up with the next
   `install.sh` (each login run launches a fresh Chromium).
 
+### Albert's Safari: the macOS system PAC (`bin/system_pac.py`, tp#3205)
+
+Safari (and every app that honours the macOS system proxy) takes the same
+dom42 route through a system proxy auto-config, so it skips the Access 2FA page
+too. `bin/system_pac.py` renders the PAC from `bin/pac_hosts.json` on every
+request — only its exact `*.dom42.space` entries on `SOCKS5 127.0.0.1:1082`;
+the EPFL hosts stay Chromium-only and every other host answers `DIRECT`.
+
+```bash
+bin/system_pac.py -c   # run the PAC in JavaScriptCore (API, EPFL, dom42 probes)
+bin/system_pac.py -a   # check, start the server, record the old state, set the PAC
+bin/system_pac.py -t   # per-service state, server answer, scutil --proxy
+bin/system_pac.py -u   # undo: restore the recorded state, stop the server
+```
+
+- **Served over http.** macOS 27's CFNetwork rejects `file://` and `data:` PAC
+  URLs (and goes DIRECT), so the LaunchAgent `com.albert.system-pac`
+  (`system_pac.py -s`, written and loaded by `-a`) serves
+  `http://127.0.0.1:1088/dom42.pac`, rendered fresh per request: an edit of
+  `pac_hosts.json` reaches Safari with its next PAC fetch (network change or
+  Safari restart).
+- **Route `SOCKS5 …; SOCKS …; DIRECT`.** CFNetwork ignores the `SOCKS5` keyword
+  and reads `SOCKS` as SOCKS v5 with the host name (remote DNS at nixos);
+  Chromium-based browsers read `SOCKS5` (their `SOCKS` is v4). Homeproxy down →
+  the connect is refused and Safari goes DIRECT (the Access page, as before);
+  the PAC server down → the fetch fails and CFNetwork goes DIRECT for all.
+- **Services.** `-a` sets every enabled service on an `enN` device (Wi-Fi, the
+  USB/Thunderbolt Ethernet adapters; `-S NAME` to choose) and records their
+  previous autoproxy URL/state once in `~/.local/state/system-pac/previous.json`;
+  `-u` restores exactly that. `vpn.sh` never touches the system proxy, so the
+  two do not fight. Not yet checked: whether a VPN service that becomes the
+  primary one (Mullvad, a full WireGuard tunnel) keeps the PAC in force while
+  it is up (`-t` shows it in the `scutil --proxy` line).
+
 ## Tests: fast tier and full tier (tp#1672)
 
 The suite has two tiers. Neither one gates a commit. Every run ends with its 25 slowest
