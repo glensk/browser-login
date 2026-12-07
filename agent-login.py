@@ -1113,6 +1113,12 @@ SAFARI_ROUTES: dict[str, SafariRoute] = {
     **{
         site: SafariRoute(landing, "in_safari")
         for site, landing in (
+            # tp#3205 B1 probe (2026-12-07, read-only, background tabs): no
+            # labels. abs-albert, jellyfin, navidrome-albert: Safari is sent to
+            # the Cloudflare Access 2FA page (albertha.cloudflareaccess.com),
+            # not the site's form (abs / navidrome also carry a listing
+            # identity: SAFARI_IDENTITY_READ_SAFE); homeassistant: Safari is
+            # logged in (no login page to read); immich: 502 Bad Gateway.
             ("abs-albert", "https://audiobookshelf.dom42.space/audiobookshelf/"),
             ("aurral", "https://aurral.dom42.space/"),
             ("calibre", "https://calibre.dom42.space/me"),
@@ -1130,6 +1136,9 @@ SAFARI_ROUTES: dict[str, SafariRoute] = {
             ("syncthing-nixos", "https://syncthing.dom42.space/"),
             # the DSM account Safari holds (SAFARI_HELD); never dsm-albert (admin)
             ("dsm-readonly", "https://synology.dom42.space/"),
+            # tp#3205 B1 (2026-12-07): welib.org now redirects to welib.gl
+            # (the broker row still names welib.org: a fill there would be
+            # refused) and Safari is logged in there: no labels.
             ("welib", "https://welib.org/account"),
         )
     },

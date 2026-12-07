@@ -86,6 +86,8 @@ LISTED_FILL: dict[str, dict[str, Any]] = {
     "portainer-ds218": _self_hosted("portainer.dom42.space", "/#!/home", "/#!/auth"),
     "qbittorrent": _self_hosted("qbittorrent.dom42.space", "", ""),
     "stirling": _self_hosted("stirling.dom42.space", "/", "/login"),
+    # tp#3205 B1: the self-hosted route labelled by the 2026-12-07 probe
+    "syncthing-nixos": _self_hosted("syncthing.dom42.space", "/", "/"),
     # tp#2761: myVisana, a SaaS broker route with probe labels
     "visana": {
         "safari_fill": True,
@@ -190,6 +192,8 @@ EXPECTED: dict[str, str] = {
             "portainer-ds218",
             "qbittorrent",
             "stirling",
+            # tp#3205 B1: the 2026-12-07 probe's self-hosted label
+            "syncthing-nixos",
             # tp#2761: myVisana (SMS code = Albert's, the run waits)
             "visana",
         ),
@@ -238,7 +242,6 @@ EXPECTED: dict[str, str] = {
             "smartsheet",
             "switch",
             "switch-engines",
-            "syncthing-nixos",
             "welib",
         ),
         NOT_BUILT,
@@ -1341,7 +1344,7 @@ def test_b10_ships_no_labels_no_stops_and_no_identity_route() -> None:
     # tp#1644 B13 / B15: zoho-desk's and cscs' probe labels are the only ones
     assert (
         set(alsafari.BROKER_SAFARI_LABELS)
-        == B11_LABELLED | B13_LABELLED | B15_LABELLED | T2761_LABELLED
+        == B11_LABELLED | B13_LABELLED | B15_LABELLED | T2761_LABELLED | T3205_LABELLED
     )
     # tp#1644 B12: the SaaS sites' own stops only, none for B10's sites
     assert set(alsafari.BROKER_SAFARI_STOPS) == set(B12_STOPS)
@@ -2098,6 +2101,8 @@ B11_LABELLED = {
     "qbittorrent",
     "stirling",
 }
+# tp#3205 B1: the self-hosted sites the 2026-12-07 probe could label
+T3205_LABELLED = {"syncthing-nixos"}
 B13_LABELLED = {"zoho-desk"}
 T2761_LABELLED = {"visana"}  # tp#2761: myVisana's login page, read live
 B15_LABELLED = {"cscs"}  # tp#1644 B15: the SSO batch's labels read so far
@@ -3123,7 +3128,7 @@ def test_cscs_needs_a_safari_py_that_splits_codes(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("site", sorted(B11_LABELLED))
+@pytest.mark.parametrize("site", sorted(B11_LABELLED | T3205_LABELLED))
 def test_b11_self_hosted_recipe_is_one_page_on_its_own_host(site: str) -> None:
     row = {**BROW, "site": site, "identity": None, **LISTED_FILL[site]}
     labels = alsafari.BROKER_SAFARI_LABELS[site]
@@ -3148,15 +3153,15 @@ def test_b11_dsm_is_not_held_and_unlabelled_sites_stay_unbuilt() -> None:
     assert al.SAFARI_HELD["dsm"] == ""
     assert al.safari_why("dsm-readonly", {}) == "not_held"
     assert al.safari_why("dsm-albert", {"privilege": "admin"}) == "admin_account"
-    # no label read (Access interstitial, server error, shadow-DOM submit,
-    # moved domain) or an identity row: no labels, never a guessed one
+    # no label read (Access interstitial, server error, Safari logged in,
+    # moved domain; tp#3205 B1 re-probe 2026-12-07) or an identity row:
+    # no labels, never a guessed one
     for site in (
         "abs-albert",
         "homeassistant",
         "immich",
         "jellyfin",
         "navidrome-albert",
-        "syncthing-nixos",
         "welib",
         "dsm-readonly",
     ):

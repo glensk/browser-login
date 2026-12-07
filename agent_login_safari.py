@@ -930,6 +930,14 @@ BROKER_SAFARI_LABELS: dict[str, BrokerLabels] = {
     "portainer-ds218": BrokerLabels("one_page", pass_submit="Login"),
     "qbittorrent": BrokerLabels("one_page", pass_submit="Login"),
     "stirling": BrokerLabels("one_page", pass_submit="Login"),
+    # tp#3205 B1: Syncthing's GUI (syncthing.dom42.space), read live
+    # (read-only, background tab) in Albert's logged-out Safari 2026-12-07:
+    # ONE visible form "Authentication Required" with `#user` (type text,
+    # name user, autocomplete username), `#password` (autocomplete
+    # current-password), a "Stay logged in" checkbox (left alone) and the
+    # submit "Log In" (type submit). No CAPTCHA, no Access interstitial, no
+    # TOTP page.
+    "syncthing-nixos": BrokerLabels("one_page", pass_submit="Log In"),
     # tp#2761, myVisana (my.visana.ch, Ergon Airlock IAM login app), read
     # live in Albert's logged-out Safari 2026-11-26 (German UI): ONE form on
     # my.visana.ch/auth-ui/…/web-login/password with `#username` (name
