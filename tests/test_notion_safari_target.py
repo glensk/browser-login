@@ -363,14 +363,35 @@ def test_prove_a_non_builtin_site_exits_2_untouched(prove: dict[str, Any]) -> No
     assert not prove["calls"]
 
 
-def test_prove_with_the_shared_browser_down_is_one_line_indeterminate(
-    prove: dict[str, Any], capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("verdict", "code"),
+    [("down", "Shared browser is down. Run: browser.py up"), ("unresponsive", 76)],
+)
+def test_prove_with_the_shared_browser_stopped_is_a_precheck_stop(
+    prove: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    verdict: str,
+    code: object,
 ) -> None:
+    """tp#3206 B2: `_require_up` gates the proof — down exits 1 (today's
+    message), unresponsive 76; the record is precheck/browser_<verdict>."""
     prove["up"] = False
-    rc, res = _prove_run(prove)
-    assert (rc, res["code"], res["safari"]) == (2, "indeterminate", "indeterminate")
+    monkeypatch.setattr(browser, "_cdp_liveness", lambda _p, budget_s=15.0: verdict)
+    with pytest.raises(SystemExit) as exc:
+        browser.cmd_import_safari(
+            9, "notion", prove_only=True, result_file=str(prove["result"])
+        )
+    assert exc.value.code == code
+    res = json.loads(prove["result"].read_text(encoding="utf-8"))
+    assert (res["phase"], res["code"], res["safari"]) == (
+        "precheck",
+        f"browser_{verdict}",
+        "indeterminate",
+    )
+    assert res["submitted"] is False
     assert not prove["calls"]
-    assert len(capsys.readouterr().err.strip().splitlines()) == 1
+    assert len(capsys.readouterr().err.strip().splitlines()) <= 1
 
 
 def test_prove_without_a_safari_session_is_logged_out(

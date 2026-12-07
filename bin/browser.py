@@ -1967,10 +1967,21 @@ def _unresponsive_line(port: int, budget_s: float = CDP_LIVENESS_BUDGET_S) -> st
 def _require_up(port: int) -> Liveness:
     """The gate of a path that needs a live browser: ``up``, else exit — 1 on
     a confirmed ``down`` (today's message), `UNRESPONSIVE_RC` (76) on
-    ``unresponsive``. Never starts or restarts anything."""
+    ``unresponsive``. Never starts or restarts anything.
+
+    The quick `_is_up` seam answers first (so its test stubs stay effective);
+    only a failed quick probe pays for the full `_cdp_liveness` verdict. A stop
+    is recorded in the command's result record first (`_result_browser_stop`,
+    tp#3206 B2)."""
+    if _is_up(port):
+        return "up"
     verdict = _cdp_liveness(port)
+    if verdict != "up":
+        _result_browser_stop(verdict)
     if verdict == "down":
-        sys.exit("Shared browser is down. Run: browser.py up")
+        sys.exit(
+            f"Shared browser is down. Run: {_instance_prefix(INSTANCE)}browser.py up"
+        )
     if verdict == "unresponsive":
         print(
             f"Shared browser did not answer CDP within {CDP_LIVENESS_BUDGET_S:g}s "
@@ -6718,10 +6729,7 @@ def _connect(port: int, purpose: str = ""):
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     from playwright.sync_api import sync_playwright
 
-    if not _is_up(port):
-        sys.exit(
-            f"Shared browser is down. Run: {_instance_prefix(INSTANCE)}browser.py up"
-        )
+    _require_up(port)  # exit 1 down / 76 unresponsive (tp#3206)
     _ensure_page_target(port)  # zero tabs => connect_over_cdp dies (tp#317)
     atexit.register(_registry_register("browser.py", purpose or _purpose(), port))
     # 127.0.0.1, not localhost — see _cdp_get (avoids the IPv6 ::1 stall).
@@ -7404,10 +7412,7 @@ def _open_new_raw(
     (`-k`) it is also pinned, and a pin that cannot be recorded is exit 1
     (the tab stays open, its ``target=`` line is printed).
     """
-    if not _is_up(port):
-        sys.exit(
-            f"Shared browser is down. Run: {_instance_prefix(INSTANCE)}browser.py up"
-        )
+    _require_up(port)  # exit 1 down / 76 unresponsive (tp#3206)
     _ensure_page_target(port)  # zero tabs: createTarget may open a window
     release = _registry_register("browser.py", _purpose(), port)
     try:
@@ -7543,10 +7548,7 @@ def _eval_target_raw(port: int, tid: str, js: str, budget_s: float) -> int:
     def left() -> float:
         return max(0.0, deadline - time.monotonic())
 
-    if not _is_up(port):
-        sys.exit(
-            f"Shared browser is down. Run: {_instance_prefix(INSTANCE)}browser.py up"
-        )
+    _require_up(port)  # exit 1 down / 76 unresponsive (tp#3206)
     release = _registry_register("browser.py", _purpose(), port)
     try:
         listing = _cdp_get(port, "/json/list", timeout=max(0.01, min(2.0, left())))
@@ -12692,11 +12694,42 @@ def _result_fail(phase: str, code: str, detail: object = "", **fields: Any) -> N
     )
 
 
+def _result_browser_stop(verdict: str) -> None:
+    """`_require_up` stops the command on a ``down``/``unresponsive`` browser:
+    record it ONCE (tp#3206 B2). Before the broker ``login`` request was sent
+    (``request_sent`` False — or a command that never submits) the stop is
+    phase ``precheck``, code ``browser_<verdict>``, ``submitted`` False —
+    overwriting an earlier free check's ``client-proof/indeterminate``, so the
+    promotion trial is refunded. After it (or unknown: a builtin login) the
+    breadcrumb's phase stays with the browser code and ``submitted`` None.
+    Never during `cmd_login`'s closing Access sweep."""
+    if "cmd" not in _RESULT or _RESULT.get("_browser_stop") or _RESULT.get("_sweep"):
+        return
+    code = f"browser_{verdict}"
+    detail = (
+        "the shared browser is down"
+        if verdict == "down"
+        else "the shared browser did not answer CDP (busy or overloaded)"
+    )
+    sent = _RESULT.get("request_sent")
+    never_submits = _RESULT.get("cmd") in ("logged-in", "import-safari")
+    if sent is False or (sent is None and never_submits):
+        _result_fail("precheck", code, detail, submitted=False)
+    else:
+        hint = _RESULT.get("phase_hint")
+        if hint == NOTION_MAIL_CODE_HINT:
+            phase = "submit"
+        else:
+            phase = str(hint or _RESULT.get("phase") or "unknown")
+        _result_fail(phase, code, detail, submitted=None)
+    _RESULT["_browser_stop"] = True
+
+
 def _result_write(rc: int) -> None:
     """Write the result file (0600, atomic); never raises."""
     if not _RESULT_FILE:
         return
-    rec = dict(_RESULT)
+    rec = {k: v for k, v in _RESULT.items() if not k.startswith("_")}
     rec.pop("phase_hint", None)
     if rc == 0:  # exit 0 IS logged in, whatever an earlier step noted
         rec.update(phase="ok", code="ok")
@@ -12727,7 +12760,10 @@ def _result_write(rc: int) -> None:
 def _result_timeout(step: str) -> None:
     """A LoginDeadline fired: record where (from the last broker breadcrumb),
     and quarantine a login that was inside the broker request — or past the
-    code submit of `login notion -M` (phase hint, tp#1633)."""
+    code submit of `login notion -M` (phase hint, tp#1633). A recorded
+    browser stop (`_result_browser_stop`) stays as it is (tp#3206 B2)."""
+    if _RESULT.get("_browser_stop"):
+        return
     if (
         _RESULT.get("phase_hint") == NOTION_MAIL_CODE_HINT
         and _RESULT.get("site") == "notion"
@@ -13483,8 +13519,9 @@ def _background_page_run(
     the call that hung: ``prepare(page)`` runs on the blank marker tab, then
     the tab loads `url` (``about:blank`` = stay blank: `fn` navigates itself)
     and ``fn(page)`` decides. Returns ``fn``'s result, or None on any
-    `Exception` — never on `SystemExit` (75: a guided login owns the browser)
-    and never on `BrowserAttachTimeout` (a wedged tab is "cannot tell", which
+    `Exception` — never on `SystemExit` (75: a guided login owns the browser;
+    1 / 76: `_require_up` found the browser down / unresponsive) and never
+    on `BrowserAttachTimeout` (a wedged tab is "cannot tell", which
     `main` reports, not "logged out").
     """
     from playwright.sync_api import Error as PlaywrightError
@@ -14016,10 +14053,7 @@ def _owned_background_page(
     ``page.close()``); only confirmed-gone ids leave the ledger. Raises
     `OwnedTabError` when the tab cannot be recorded, created or adopted.
     """
-    if not _is_up(port):
-        sys.exit(
-            f"Shared browser is down. Run: {_instance_prefix(INSTANCE)}browser.py up"
-        )
+    _require_up(port)  # exit 1 down / 76 unresponsive (tp#3206)
     release = _registry_register("browser.py", _purpose(), port)
     tid: str | None = None
     marker = _new_owned_marker()
@@ -14096,6 +14130,11 @@ def _create_owned_target(
         time.sleep(0.25)
     if tid is None:
         ledger.drop([], markers=[marker])
+        if not ws_url:
+            # No browser websocket: carry the liveness verdict (tp#3206 B2) —
+            # down / unresponsive exit here (SystemExit passes
+            # `_background_page_run`; the caller's finally still cleans up).
+            _require_up(port)
         raise OwnedTabError("could not create a background tab")
     return tid, True
 
@@ -18252,6 +18291,9 @@ def _broker_fetch_inject(
         with _interaction_lease(f"login {site}"):
             _deadline_step("broker:refresh" if refresh else "broker:request")
             try:
+                # Budget truth (tp#3206 B2): from here a browser stop is no
+                # longer "nothing sent" — the trial stays spent.
+                _result_set(request_sent=True)
                 resp = _broker_request("login", site=site, **opts)
             except BrokerUnavailable as exc:
                 return _broker_unavailable(site, exc), {}, 0, 0
@@ -19842,10 +19884,7 @@ def _prove_safari(  # pylint: disable=too-many-return-statements
         return _broker_fail(2, f"{site}: no expected account — nothing proven ({why})")
     if not _is_up(port):
         _result_set(safari="indeterminate")
-        _result_fail("client-proof", "indeterminate", "shared browser down")
-        return _broker_fail(
-            2, f"{site}: the shared browser is down — safari: indeterminate"
-        )
+        _require_up(port)  # exit 1 down / 76 unresponsive, recorded (tp#3206)
     # Gate (registration) FIRST, lease second — the lock order of every client.
     reg = _registry_register("browser.py", f"import-safari {site} -P", port)
     try:
@@ -22414,6 +22453,8 @@ def cmd_login(  # pylint: disable=too-many-arguments
                 # — logged in, failed, exited or raised — no Cloudflare Access
                 # team session stays behind. (A deadline hard exit sweeps in
                 # `LoginDeadline._fire`; this one is still bounded by it.)
+                # The sweep never rewrites the record (a browser stop, tp#3206).
+                _RESULT["_sweep"] = True
                 sweep = _access_team_sweep(port, f"login {key}")
             rc = _access_team_verdict(rc, sweep)
         return rc
@@ -22471,6 +22512,8 @@ def _cmd_login(port: int, site_name: str) -> int:  # pylint: disable=too-many-re
     if _LOGIN_OPTS.get("refresh_only") and not is_broker:
         return _fail(f"-F/--refresh-only is for broker sites, not {site.name!r}")
     _journal_note(site=site.name, flow="broker" if is_broker else "builtin")
+    if is_broker:  # nothing sent to the broker yet (tp#3206 B2)
+        _result_set(request_sent=False)
     return site.login(port)
 
 

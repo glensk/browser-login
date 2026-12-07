@@ -166,6 +166,7 @@ CODE_TEXT = {
     "indeterminate": "the check page did not load, answered 5xx or stayed blank",
     "offline": "no network — not checked",
     "browser_down": "the shared Chromium is down — not checked",
+    "browser_unresponsive": "the shared Chromium did not answer (busy) — not checked",
     "state_unreadable": "agent-login's site state is unreadable",
     "needs_sentinel_old_proof": "no sentinel yet — checked with the old, weaker proof",
     # WS5 (tp#833): the item shares its cookie scope with another account.
