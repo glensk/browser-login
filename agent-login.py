@@ -1136,10 +1136,10 @@ SAFARI_ROUTES: dict[str, SafariRoute] = {
             ("syncthing-nixos", "https://syncthing.dom42.space/"),
             # the DSM account Safari holds (SAFARI_HELD); never dsm-albert (admin)
             ("dsm-readonly", "https://synology.dom42.space/"),
-            # tp#3205 B1 (2026-12-07): welib.org now redirects to welib.gl
-            # (the broker row still names welib.org: a fill there would be
-            # refused) and Safari is logged in there: no labels.
-            ("welib", "https://welib.org/account"),
+            # tp#3205 B1 (2026-12-07): welib.org now redirects to welib.gl;
+            # B3 (2026-12-07) moved the broker item's fill origin and check
+            # URL to welib.gl. Safari is logged in there: no labels yet.
+            ("welib", "https://welib.gl/account"),
         )
     },
     # tp#1644 B12: the SaaS broker logins (TOTP expected), same mechanism; the
