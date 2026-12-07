@@ -32,7 +32,7 @@ a push / security-key approval (exit 4, named) and the Touch ID touch stay
 yours: a locked vault is the agent's — it runs
 `~/.local/libexec/vault-touchid unlock-safari -a main` (you touch Touch ID once) or onboards the
 item into the broker (`broker-add.py ITEM -Y`/`-Z`); `-g SITE` is still there
-for a login by hand. CSCS and Smartsheet log in through the broker.
+for a login by hand. CSCS, Smartsheet and Microsoft CMT log in through the broker.
 SWITCH Cloud logs in with the portal's SSO click, on the browser's own edu-ID
 session first, then on the broker's (no window).
 
@@ -291,6 +291,14 @@ TARGETS = (
         "smartsheet",
         "broker login (e-mail + password wizard from Bitwarden; consumer: "
         "sdsc/smartsheet-api)",
+    ),
+    Target(
+        "cmt",
+        "Microsoft CMT",
+        "https://cmt3.research.microsoft.com",
+        "one-page",
+        "broker login (e-mail + password from Bitwarden; CMT locks the account "
+        "after 5 failed logins, so one attempt, never retried; consumer: sdsc/CMT)",
     ),
     Target(
         "anthropic",
@@ -4226,7 +4234,7 @@ def matrix_rows(data: dict, checks: dict[str, dict]) -> list[dict]:
         privilege = row.get("privilege") or privilege  # the item's agent_privilege
         rec = checks.get(site) or {}
         limit = row.get("limit") or {}
-        sentinel = row.get("sentinel")
+        row_sentinel = row.get("sentinel")
         out.append(
             {
                 "site": site,
@@ -4235,8 +4243,8 @@ def matrix_rows(data: dict, checks: dict[str, dict]) -> list[dict]:
                 "privilege": privilege,
                 "check_url": row.get("check_url") or "",
                 "sentinel": "unknown"
-                if sentinel is None
-                else ("yes" if sentinel else "none"),
+                if row_sentinel is None
+                else ("yes" if row_sentinel else "none"),
                 "proof_origins": row.get("proof_origins") or [],
                 "bundle_scope": {
                     "cookie_hosts": row.get("cookie_hosts") or [],
@@ -6226,9 +6234,9 @@ def _safari_plan(
         _health, sites = broker_state()
         entry = next((s for s in sites if s.get("site") == site), {}) or {}
     start = recipe.start_url or str(entry.get("login_url") or "")
-    sentinel = recipe.sentinel or str(entry.get("logged_in_selector") or "")
+    sentinel_css = recipe.sentinel or str(entry.get("logged_in_selector") or "")
     item = str(over.get("item") or entry.get("name") or "")
-    if not start or not sentinel or (recipe.broker and not item):
+    if not start or not sentinel_css or (recipe.broker and not item):
         return None
     mail = None
     # tp#1644 B16: a magic-link site's account and mailbox default to the
@@ -6248,7 +6256,7 @@ def _safari_plan(
     expected = str(over.get("expected_email") or "")
     return alsafari.Plan(
         start_url=start,
-        sentinel=sentinel,
+        sentinel=sentinel_css,
         item=item,
         account=str(over.get("account") or ""),
         expected_email=expected or (MAGIC_LINK_ACCOUNTS.get(site, "") if magic else ""),

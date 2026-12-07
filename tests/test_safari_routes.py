@@ -220,6 +220,7 @@ EXPECTED: dict[str, str] = {
             "abs-albert",
             "anthropic",
             "anthropic-private",
+            "cmt",
             "console",
             "console-private",
             "cscs",
