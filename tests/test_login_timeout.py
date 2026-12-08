@@ -551,12 +551,17 @@ def test_a_stalled_sites_call_exits_124_at_the_login_deadline(
     """Armed BEFORE `_resolve_site`: its `sites` call to the broker is bounded."""
     broker = broker_factory("stall")
     env = _cli_env(cache, broker, CLAUDE_BROWSER_LOGIN_TIMEOUT_S="2")
-    proc, took = _cli(fake.port, env, "login", "fakesite")
+    # No wall-clock upper bound: the span is load-dependent (tp#3221). The
+    # deadline that fired is asserted by value; the regression guard is the
+    # subprocess deadline: the stalled broker never answers, so an unbounded
+    # `sites` call ends in `subprocess.TimeoutExpired`.
+    proc, _took = _cli(fake.port, env, "login", "fakesite", deadline=90)
     assert proc.returncode == 124, proc.stderr
-    assert took < 2 + 10, took
     assert "no progress after 2s in step resolve" in proc.stderr
     dog = [r for r in _events(cache, "watchdog") if "scope" in r]
     assert dog[0]["step"] == "resolve" and dog[0]["scope"] == "overall"
+    assert dog[0]["timeout_s"] == 2, dog[0]
+    assert dog[0]["elapsed_ms"] >= 2000, dog[0]  # never fires before its deadline
 
 
 # --- h) i) the real CLI: tabs, registration, gate, lease -------------------------------
