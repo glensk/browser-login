@@ -391,6 +391,10 @@ class _Browsers:
     def mode(self) -> str | None:
         return "headless" if self.here() in self.up else None
 
+    def liveness(self) -> str:
+        """`browser_liveness` (tp#3206): the mode, else "down"."""
+        return self.mode() or "down"
+
     def run(self, *args: str, **_k: Any) -> int:
         self.calls.append((args[0], self.here()))
         if args[0] == "up":
@@ -405,12 +409,12 @@ def check_env(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> tuple[_Browsers, list[tuple[str, str]], list[tuple]]:
     browsers = _Browsers({""})
-    monkeypatch.setattr(claude, "browser_mode", browsers.mode)
+    monkeypatch.setattr(claude, "browser_liveness", browsers.liveness)
     monkeypatch.setattr(claude, "_browser", browsers.run)
     monkeypatch.setattr(claude, "UP_SETTLE_S", 0.0)  # a failed up: no 10 s wait
     monkeypatch.setattr(al, "wait_for_network", lambda: True)
     monkeypatch.setattr(al, "ensure_browser_up", lambda: True)
-    monkeypatch.setattr(al, "browser_mode", browsers.mode)
+    monkeypatch.setattr(al, "browser_liveness", browsers.liveness)
     monkeypatch.setattr(al, "_browser", lambda *a, **_k: 0)
     monkeypatch.setattr(al, "send_mail", lambda *a: None)
     monkeypatch.delenv("CLAUDE_BROWSER_INSTANCE", raising=False)
@@ -523,7 +527,7 @@ def test_an_instance_that_does_not_start_is_recorded_not_checked(
 
 def test_run_test_runs_in_the_items_instance(monkeypatch: pytest.MonkeyPatch) -> None:
     browsers = _Browsers({""})
-    monkeypatch.setattr(claude, "browser_mode", browsers.mode)
+    monkeypatch.setattr(claude, "browser_liveness", browsers.liveness)
     monkeypatch.setattr(claude, "_browser", browsers.run)
     monkeypatch.setattr(claude, "instance_users", lambda: None)
     monkeypatch.delenv("CLAUDE_BROWSER_INSTANCE", raising=False)
@@ -711,7 +715,7 @@ def test_an_up_that_timed_out_while_chrome_came_up_is_stopped(
         browsers.run(*args)
         return int(jobs.KILLED_RC) if args[0] == "up" else 0
 
-    monkeypatch.setattr(claude, "browser_mode", browsers.mode)
+    monkeypatch.setattr(claude, "browser_liveness", browsers.liveness)
     monkeypatch.setattr(claude, "_browser", slow_up)
     monkeypatch.setattr(claude, "instance_users", lambda: None)
     monkeypatch.delenv("CLAUDE_BROWSER_INSTANCE", raising=False)
@@ -739,7 +743,7 @@ def test_a_slow_chrome_is_waited_for_and_stopped(
             browsers.up.add(_Browsers.here())  # answers only later (above)
         return 0
 
-    monkeypatch.setattr(claude, "browser_mode", mode)
+    monkeypatch.setattr(claude, "browser_liveness", lambda: mode() or "down")
     monkeypatch.setattr(claude, "_browser", up)
     monkeypatch.setattr(claude, "instance_users", lambda: None)
     monkeypatch.setattr(claude, "UP_POLL_S", 0.0)
@@ -768,7 +772,7 @@ def test_instance_session_reports_what_went_wrong(
         browsers.run(*args)
         return down_rc if args[0] == "down" else 0
 
-    monkeypatch.setattr(claude, "browser_mode", browsers.mode)
+    monkeypatch.setattr(claude, "browser_liveness", browsers.liveness)
     monkeypatch.setattr(claude, "_browser", run)
     monkeypatch.setattr(claude, "instance_users", lambda: users)
     monkeypatch.delenv("CLAUDE_BROWSER_INSTANCE", raising=False)

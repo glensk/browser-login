@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from agent_login_jobs import (
     _browser,
     _browser_module,
-    browser_mode,
+    browser_liveness,
     browser_timeout,
     run_browser,
 )
@@ -117,9 +117,12 @@ class InstanceSession:
     wrong around it (a failed stop, an unreadable client list) — for the
     caller's failure list and mail. `up` is False only for a named instance
     that was down and did not start (e.g. `browser.py up` refused from a
-    launchd context, tp#1663) — its checks cannot tell anything (tp#2717)."""
+    launchd context, tp#1663) — its checks cannot tell anything (tp#2717).
+    `unknown`: its CDP did not answer (`browser_liveness` "unknown", tp#3206):
+    not started, not stopped, `up` False — its rows are unknown, not down."""
 
     up: bool = True
+    unknown: bool = False
     problems: list[str] = field(default_factory=list)
 
 
@@ -134,7 +137,7 @@ def _came_up() -> bool:
     """Does the current instance run, polled for up to UP_SETTLE_S?"""
     deadline = time.monotonic() + UP_SETTLE_S
     while True:
-        if browser_mode() is not None:
+        if browser_liveness() in ("headless", "headed"):
             return True
         if time.monotonic() >= deadline:
             return False
@@ -162,7 +165,10 @@ def instance_session(inst: str) -> Iterator[InstanceSession]:
     session = InstanceSession()
     started = False
     try:
-        if inst and browser_mode() is None:
+        live = browser_liveness() if inst else "headless"
+        if live == "unknown":  # busy or overloaded: never start, never stop
+            session.up, session.unknown = False, True
+        elif live == "down":
             _browser("up", quiet=True, timeout_s=browser_timeout("up"))
             started = _came_up()
             session.up = started

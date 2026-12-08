@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
+from typing import Literal
 
 from broker import safari_cookies
 
@@ -636,7 +637,9 @@ def run_browser(
         if isinstance(partial, bytes):
             partial = partial.decode(errors="replace")
         killed = BrowserRun(None, True, partial, time.monotonic() - t0)
-        if args[:1] != ("reap-owned",):
+        if args[:1] not in (("reap-owned",), ("status",)):
+            # `status` is a read-only probe that owns no tab; a reap after
+            # it timed out would only meet the same busy browser (tp#3206)
             reap_owned_tabs()
         return killed
     stdout = res.stdout if capture and isinstance(res.stdout, str) else ""
@@ -675,14 +678,43 @@ def _browser(*args: str, quiet: bool = False, timeout_s: float | None) -> int:
     return KILLED_RC if run.rc is None else run.rc
 
 
+# `browser.py status -a`'s exit code when CDP listens but does not answer
+# within its liveness budget: busy or overloaded, NOT down (tp#3206).
+UNRESPONSIVE_RC = 76
+
+# What `browser_liveness` answers: a running browser's mode, "down" (nothing
+# listens on CDP) or "unknown" (it did not answer, or the probe itself failed).
+Liveness = Literal["headless", "headed", "down", "unknown"]
+
+
+def browser_liveness() -> Liveness:
+    """The shared (current-instance) Chromium's liveness from `browser.py
+    status -a` (one JSON object ``{"state", "mode"}``), read through the
+    bounded runner. Only a confirmed ``down`` may start a browser; a failed
+    exec, a killed child, unparsable output or exit 76 (unresponsive) are
+    ``unknown`` — never "down", never a reason to start or stop anything."""
+    run = run_browser("status", "-a", timeout_s=browser_timeout("status"), capture=True)
+    if not run.started or run.killed or run.rc == UNRESPONSIVE_RC:
+        return "unknown"
+    try:
+        data = json.loads((run.stdout.strip().splitlines() or [""])[-1])
+    except ValueError:
+        return "unknown"
+    if not isinstance(data, dict):
+        return "unknown"
+    state, mode = data.get("state"), data.get("mode")
+    if state == "down" and run.rc == 1:
+        return "down"
+    if state == "up" and run.rc == 0 and mode in ("headless", "headed"):
+        return "headed" if mode == "headed" else "headless"
+    return "unknown"
+
+
 def browser_mode() -> str | None:
     """ "headless" / "headed" for the running shared Chromium, None when down
-    (or when `status` itself had to be killed: unknown)."""
-    run = run_browser("status", timeout_s=browser_timeout("status"), capture=True)
-    first = (run.stdout.splitlines() or [""])[0]
-    if run.killed or not first.startswith("✓ Up"):
-        return None
-    return "headless" if "(headless)" in first else "headed"
+    or unknown (`browser_liveness` tells the two apart)."""
+    live = browser_liveness()
+    return live if live in ("headless", "headed") else None
 
 
 def _browser_module() -> ModuleType:
@@ -792,7 +824,9 @@ def guided_window(site: str, force: bool = False) -> Iterator[GuidedWindow]:
             raise
         print("▶ showing the shared Chromium window (guided login) …")
         if _browser("switch", "headed", timeout_s=browser_timeout("switch")) != 0:
-            if browser_mode() == "headed":
+            # only a CONFIRMED headed window is hidden again: an unknown
+            # (unresponsive) browser is left alone (tp#3206)
+            if browser_liveness() == "headed":
                 hide_window(mod, nonce)
             raise RuntimeError("browser.py switch headed failed")
         try:

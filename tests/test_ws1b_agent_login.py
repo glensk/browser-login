@@ -1581,7 +1581,7 @@ def test_check_all_rechecks_gated_rows_once_after_one_wait(
     @contextlib.contextmanager
     def session(inst: str) -> Any:
         events.append(f"session {inst}")
-        yield SimpleNamespace(up=True, problems=[])
+        yield SimpleNamespace(up=True, unknown=False, problems=[])
 
     monkeypatch.setattr(al, "wait_for_network", lambda: True)
     monkeypatch.setattr(al, "ensure_browser_up", lambda: True)
@@ -1590,7 +1590,7 @@ def test_check_all_rechecks_gated_rows_once_after_one_wait(
     monkeypatch.setattr(al, "report_psl", lambda: "")
     monkeypatch.setattr(al, "toolchain_report", lambda: [])
     monkeypatch.setattr(al, "instance_session", session)
-    monkeypatch.setattr(al, "browser_mode", lambda: "headless")
+    monkeypatch.setattr(al, "browser_liveness", lambda: "headless")
     monkeypatch.setattr(al, "check_only_gate", lambda row: None)
     monkeypatch.setattr(al, "held_how", lambda *a, **k: "")
     monkeypatch.setattr(al, "probe", probe)

@@ -305,7 +305,7 @@ def test_private_claude_lives_in_its_own_instance(monkeypatch) -> None:
     """anthropic-private runs every browser.py call in the `private` instance."""
     seen: list[str] = []
     monkeypatch.setattr(
-        sys.modules["agent_login_claude"], "browser_mode", lambda: "headless"
+        sys.modules["agent_login_claude"], "browser_liveness", lambda: "headless"
     )
     monkeypatch.delenv("CLAUDE_BROWSER_INSTANCE", raising=False)
     with al.site_session("anthropic-private"):
@@ -605,7 +605,7 @@ def test_check_all_starts_a_down_browser(monkeypatch) -> None:
         return 0
 
     monkeypatch.setattr(al, "_browser", fake_browser)
-    monkeypatch.setattr(al, "browser_mode", lambda: state["mode"])
+    monkeypatch.setattr(al, "browser_liveness", lambda: state["mode"] or "down")
     monkeypatch.setattr(
         al, "overview", lambda: {"broker_ok": True, "broker": "ok", "rows": []}
     )
@@ -617,7 +617,7 @@ def test_check_all_browser_wont_start(monkeypatch) -> None:
     """Browser stays down: ONE failure (and one mail), no per-site verdicts."""
     monkeypatch.setattr(al, "wait_for_network", lambda: True)
     monkeypatch.setattr(al, "_browser", lambda *a, **_kw: 1)
-    monkeypatch.setattr(al, "browser_mode", lambda: None)
+    monkeypatch.setattr(al, "browser_liveness", lambda: "down")
     rows = [_row("cscs", "ready")]
     monkeypatch.setattr(al, "overview", lambda: {"broker_ok": True, "rows": rows})
     recorded: list = []
@@ -636,7 +636,7 @@ def test_check_all_browser_dies_mid_run(monkeypatch) -> None:
     """The browser dies after the first site: the run stops, later sites keep
     their previous verdict instead of being recorded as logged out."""
     monkeypatch.setattr(al, "wait_for_network", lambda: True)
-    ups = iter([True, True, False])
+    ups = iter(["up", "up", "down"])
     monkeypatch.setattr(al, "ensure_browser_up", lambda: next(ups))
     rows = [{"site": s, "status": "ready"} for s in ("a", "b", "c")]
     monkeypatch.setattr(
@@ -1008,7 +1008,7 @@ def test_down_unstartable_instance_is_unknown_without_probe(monkeypatch):
         calls.append(args)
         return 1  # `up` refused
 
-    monkeypatch.setattr(claude, "browser_mode", lambda: None)
+    monkeypatch.setattr(claude, "browser_liveness", lambda: "down")
     monkeypatch.setattr(claude, "_browser", fake_browser)
     monkeypatch.setattr(claude, "UP_SETTLE_S", 0.0)
     monkeypatch.setattr(claude, "UP_POLL_S", 0.0)

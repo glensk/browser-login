@@ -30,6 +30,7 @@ sys.path[:0] = [
 
 from ws3_fixtures import REPO, load_script  # noqa: E402
 
+import agent_login_claude as claude  # noqa: E402
 import agent_login_jobs as jobs  # noqa: E402
 import agent_login_state as als  # noqa: E402
 from broker import onboarding  # noqa: E402
@@ -1018,3 +1019,381 @@ def test_d_refuses_without_a_fresh_listing_and_on_broker_refusal(
     assert al.remove_action("gone") == 1
     assert "gone" in als.read(als.CHECKS_FILE)  # nothing changed
     assert al.remove_action("cscs") == 2  # a built-in target
+
+
+# ---------------------------------------------------------------------------
+# tp#3206 B3: agent-login reads the tri-state liveness (`browser.py status -a`)
+# ---------------------------------------------------------------------------
+
+UNRESP = {"phase": "precheck", "code": "browser_unresponsive", "submitted": False}
+
+
+def _recorder(calls: list, answer: Any) -> Any:
+    """A stub that notes its positional args in `calls` and returns `answer`."""
+
+    def run(*a: Any, **_k: Any) -> Any:
+        calls.append(a)
+        return answer
+
+    return run
+
+
+def _status(rc: int, out: str) -> Any:
+    def run(argv: list[str], **_kw: Any) -> Any:
+        assert argv[-2:] == ["status", "-a"], argv
+        return subprocess.CompletedProcess(argv, rc, stdout=out, stderr="")
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("rc", "out", "live"),
+    [
+        (0, '{"state": "up", "mode": "headless"}\n', "headless"),
+        (0, '{"state": "up", "mode": "headed"}\n', "headed"),
+        (1, '{"state": "down", "mode": null}\n', "down"),
+        (76, '{"state": "unresponsive", "mode": null}\n', "unknown"),
+        (0, "✓ Up (headless)\n", "unknown"),  # unparsable
+        (0, "[1, 2]\n", "unknown"),
+        (1, '{"state": "up", "mode": "headless"}\n', "unknown"),  # disagrees
+    ],
+)
+def test_browser_liveness_reads_status_a(
+    monkeypatch: pytest.MonkeyPatch, rc: int, out: str, live: str
+) -> None:
+    monkeypatch.setattr(jobs.subprocess, "run", _status(rc, out))
+    assert jobs.browser_liveness() == live
+    assert jobs.browser_mode() == (live if live in ("headless", "headed") else None)
+
+
+def test_a_killed_or_unstartable_status_probe_is_unknown_and_reaps_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reaps: list = []
+    monkeypatch.setattr(jobs, "reap_owned_tabs", lambda: reaps.append(1))
+
+    def timeout(argv: list[str], **kw: Any) -> Any:
+        raise subprocess.TimeoutExpired(argv, float(kw.get("timeout") or 0))
+
+    monkeypatch.setattr(jobs.subprocess, "run", timeout)
+    assert jobs.browser_liveness() == "unknown"
+    assert not reaps  # a read-only probe owns no tab (tp#3206)
+    jobs.run_browser("logged-in", "x", timeout_s=1.0)
+    assert reaps == [1]  # every other killed run still reaps
+
+    def no_exec(*_a: Any, **_k: Any) -> Any:
+        raise FileNotFoundError("no python")
+
+    monkeypatch.setattr(jobs.subprocess, "run", no_exec)
+    assert jobs.browser_liveness() == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("live", "state", "ups"), [("unknown", "unknown", 0), ("down", "down", 1)]
+)
+def test_ensure_browser_up_starts_only_a_confirmed_down_browser(
+    monkeypatch: pytest.MonkeyPatch, live: str, state: str, ups: int
+) -> None:
+    calls: list = []
+    monkeypatch.setattr(al, "browser_liveness", lambda: live)
+    monkeypatch.setattr(al, "_browser", _recorder(calls, 1))
+    assert al.ensure_browser_up() == state
+    assert calls == [("up",)] * ups
+
+
+def _rows(*sites: str) -> list[dict]:
+    return [{"site": s, "name": s, "status": "ready"} for s in sites]
+
+
+def _check_env(monkeypatch: pytest.MonkeyPatch, rows: list[dict]) -> dict:
+    """`check_all` with stubs; what it recorded, mailed, checked, started."""
+    seen: dict[str, list] = {"recorded": [], "mails": [], "checked": [], "up": []}
+    monkeypatch.setattr(al, "wait_for_network", lambda **_k: True)
+    monkeypatch.setattr(al, "overview", lambda: {"broker_ok": True, "rows": rows})
+    monkeypatch.setattr(al, "daily_unjudged", lambda _row: "")
+    monkeypatch.setattr(al, "report_psl", lambda: "")
+    monkeypatch.setattr(al, "toolchain_report", list)
+    monkeypatch.setattr(al, "held_how", lambda *a, **k: "")
+    monkeypatch.setattr(al, "check_only_gate", lambda _row: None)
+    monkeypatch.setattr(al, "record_check", lambda *a, **_k: seen["recorded"].append(a))
+    monkeypatch.setattr(al, "send_mail", lambda *a: seen["mails"].append(a))
+    monkeypatch.setattr(al, "_browser", _recorder(seen["up"], 0))
+
+    def ensure(site: str, gate: Any = None) -> Any:
+        del gate
+        seen["checked"].append(site)
+        return True, "logged in", {"phase": "ok", "code": "ok"}
+
+    monkeypatch.setattr(al, "ensure_logged_in", ensure)
+    return seen
+
+
+def test_check_all_with_an_unresponsive_browser_skips_then_escalates_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen = _check_env(monkeypatch, _rows("a", "b"))
+    live = {"v": "unknown"}
+    monkeypatch.setattr(al, "browser_liveness", lambda: live["v"])
+    # first unknown daily run: silent, exit 0, every row unknown
+    assert al.check_all() == 0
+    out = capsys.readouterr().out
+    assert "⏸  shared Chromium did not answer (busy) — no site checked" in out
+    assert [(r[0], r[1], r[3]["code"]) for r in seen["recorded"]] == [
+        ("a", None, "browser_unresponsive"),
+        ("b", None, "browser_unresponsive"),
+    ]
+    assert not seen["mails"] and not seen["up"] and not seen["checked"]
+    # the second consecutive one: ONE mail, exit 1
+    assert al.check_all() == 1
+    assert len(seen["mails"]) == 1
+    assert "did not answer CDP on two consecutive" in seen["mails"][0][1]
+    assert "`browser.py down` then `browser.py up`" in seen["mails"][0][1]
+    # the third: still exit 1, no second mail; never an `up`
+    assert al.check_all(mail=True) == 1
+    assert len(seen["mails"]) == 1 and not seen["up"]
+    # a run that reaches the browser ends the streak: the next unknown is silent
+    live["v"] = "headless"
+    assert al.check_all() == 0
+    assert seen["checked"] == ["a", "b"]
+    live["v"] = "unknown"
+    assert al.check_all() == 0 and len(seen["mails"]) == 1
+
+
+def test_check_all_down_still_tries_up_and_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _check_env(monkeypatch, _rows("a"))
+    monkeypatch.setattr(al, "browser_liveness", lambda: "down")
+    assert al.check_all(mail=True) == 1
+    assert seen["up"] == [("up",)]
+    assert [r[3]["code"] for r in seen["recorded"]] == ["browser_down"]
+    assert len(seen["mails"]) == 1 and "does not start" in seen["mails"][0][0]
+
+
+@pytest.mark.parametrize("stop", ["unknown", "down"])
+def test_a_mid_run_stop_records_the_rest_unknown_only_when_unresponsive(
+    monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    seen = _check_env(monkeypatch, [])
+    states = iter(["up", stop])
+    monkeypatch.setattr(al, "ensure_browser_up", lambda: next(states))
+    failed: list = []
+    al._check_rows(_rows("a", "b", "c"), failed, al.ensure_browser_up)
+    assert seen["checked"] == ["a"] and not seen["up"]
+    recorded = [(r[0], r[3]["code"]) for r in seen["recorded"]][1:]  # after a ✅
+    if stop == "unknown":
+        assert recorded == [
+            ("b", "browser_unresponsive"),
+            ("c", "browser_unresponsive"),
+        ]
+        assert not failed
+    else:
+        assert recorded == [] and failed and failed[0][0] == "shared Chromium"
+
+
+@pytest.mark.parametrize("live", ["unknown", "down"])
+def test_recheck_gated_with_an_unresponsive_browser_stops_without_up(
+    monkeypatch: pytest.MonkeyPatch, live: str
+) -> None:
+    seen = _check_env(monkeypatch, [])
+    monkeypatch.setattr(al, "browser_liveness", lambda: live)
+    failed: list = []
+    al.recheck_gated(
+        [(r, 0.0) for r in _rows("a", "b")],
+        failed,
+        clock=lambda: 1e12,
+        sleep=lambda _s: None,
+    )
+    assert not seen["checked"]
+    if live == "unknown":
+        assert not seen["up"] and not failed
+        assert [r[0] for r in seen["recorded"]] == ["a", "b"]
+    else:
+        assert seen["up"] == [("up",)] and failed
+
+
+@pytest.mark.parametrize("live", ["unknown", "down"])
+def test_recheck_deferred_stops_on_an_unresponsive_browser(
+    monkeypatch: pytest.MonkeyPatch, live: str
+) -> None:
+    seen = _check_env(monkeypatch, [])
+    asked: list = []
+
+    def verdict(site: str) -> Any:
+        asked.append(site)
+        return True, "logged in", None
+
+    monkeypatch.setattr(al, "assisted_verdict", verdict)
+    monkeypatch.setattr(al, "_record_assisted", lambda *a: None)
+    monkeypatch.setattr(al, "configured_instance", lambda _s: "")
+    al.recheck_deferred(["x", "y"], [], lambda: live)
+    assert not seen["up"]
+    if live == "unknown":
+        assert not asked
+        assert [(r[0], r[3]["code"]) for r in seen["recorded"]] == [
+            ("x", "browser_unresponsive"),
+            ("y", "browser_unresponsive"),
+        ]
+    else:  # the assisted check itself tells a down browser (no start here)
+        assert asked == ["x", "y"]
+
+
+@pytest.mark.parametrize(("live", "rc"), [("unknown", 0), ("down", 1)])
+def test_refresh_pass_skips_an_unresponsive_browser(
+    monkeypatch: pytest.MonkeyPatch, live: str, rc: int
+) -> None:
+    seen = _check_env(monkeypatch, [])
+    monkeypatch.setattr(al, "daily_loaded", lambda: True)
+    monkeypatch.setattr(al, "browser_liveness", lambda: live)
+    monkeypatch.setattr(al, "probe", lambda *_a, **_k: pytest.fail("probed"))
+    assert al.refresh_pass() == rc
+    assert seen["up"] == ([] if live == "unknown" else [("up",)])
+
+
+def test_an_unresponsive_role_instance_is_neither_started_nor_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list = []
+    monkeypatch.setattr(claude, "browser_liveness", lambda: "unknown")
+    monkeypatch.setattr(claude, "_browser", _recorder(calls, 0))
+    monkeypatch.delenv("CLAUDE_BROWSER_INSTANCE", raising=False)
+    with claude.instance_session("admin") as sess:
+        assert os.environ["CLAUDE_BROWSER_INSTANCE"] == "admin"
+    assert sess.unknown and not sess.up and not sess.problems and not calls
+    seen = _check_env(monkeypatch, [])
+    monkeypatch.setattr(al, "needs_browser", lambda _row: True)
+    failed: list = []
+    al._check_role_instance("admin", _rows("adm"), failed)
+    assert not failed and not calls and not seen["checked"]
+    assert [(r[0], r[3]) for r in seen["recorded"]] == [
+        (
+            "adm",
+            {"phase": "precheck", "code": "browser_unresponsive", "instance": "admin"},
+        )
+    ]
+
+
+def test_a_down_role_instance_is_started_and_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    up = {"v": False}
+    calls: list = []
+
+    def run(*a: str, **_k: Any) -> int:
+        calls.append(a)
+        up["v"] = a[0] == "up"
+        return 0
+
+    monkeypatch.setattr(
+        claude, "browser_liveness", lambda: "headless" if up["v"] else "down"
+    )
+    monkeypatch.setattr(claude, "_browser", run)
+    monkeypatch.setattr(claude, "instance_users", lambda: None)
+    monkeypatch.delenv("CLAUDE_BROWSER_INSTANCE", raising=False)
+    with claude.instance_session("admin") as sess:
+        assert sess.up and not sess.unknown
+    assert calls == [("up",), ("down",)]
+
+
+def test_an_unresponsive_private_instance_reads_could_not_tell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(claude, "browser_liveness", lambda: "unknown")
+    monkeypatch.setattr(claude, "_browser", lambda *a, **_k: pytest.fail("ran"))
+    monkeypatch.setattr(al, "_assisted_check", lambda _s: pytest.fail("asked"))
+    monkeypatch.delenv("CLAUDE_BROWSER_INSTANCE", raising=False)
+    ok, how, res = al.assisted_probe("anthropic-private")
+    assert ok is None and res is None and "did not answer (busy)" in how
+
+
+def test_guided_window_hides_only_a_confirmed_headed_browser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hidden: list = []
+
+    class _Tx:
+        nonce = "n"
+
+    class _Mod:
+        @staticmethod
+        @contextlib.contextmanager
+        def _maintenance(*_a: Any, **_k: Any) -> Any:
+            yield _Tx()
+
+    monkeypatch.setattr(jobs, "_browser_module", _Mod)
+    monkeypatch.setattr(jobs, "_browser", lambda *a, **_k: 1)  # switch failed
+    monkeypatch.setattr(jobs, "hide_window", _recorder(hidden, True))
+    for live, want in (("unknown", 0), ("headed", 1)):
+        hidden.clear()
+        monkeypatch.setattr(jobs, "browser_liveness", lambda v=live: v)
+        with pytest.raises(RuntimeError), jobs.guided_window("app"):
+            pass
+        assert len(hidden) == want
+
+
+@pytest.mark.parametrize(
+    ("rc", "rec"),
+    [
+        (76, UNRESP),
+        (76, None),
+        (1, {"phase": "precheck", "code": "browser_down", "submitted": False}),
+    ],
+)
+def test_a_login_stopped_by_the_browser_is_unknown_not_logged_out(
+    monkeypatch: pytest.MonkeyPatch, rc: int, rec: dict | None
+) -> None:
+    monkeypatch.setattr(al, "probe", lambda *_a, **_k: pytest.fail("probed"))
+    ok, how, res = al._after_login("app", _run(rc, rec), retry_left=True)
+    assert ok is None and "not checked" in how
+    assert res["code"] in ("browser_unresponsive", "browser_down")
+
+
+def test_the_free_check_answering_76_never_logs_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(al, "probe", lambda *_a, **_k: (76, UNRESP))
+    monkeypatch.setattr(al, "run_browser", lambda *a, **_k: pytest.fail("login"))
+    ok, how, _res = al.ensure_logged_in("app")
+    assert ok is None and how == al.UNRESPONSIVE_HOW
+
+
+def test_p_with_an_unresponsive_child_refunds_and_keeps_the_claim(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = _view()
+    _listing(monkeypatch, view)
+    calls: list = []
+
+    def run(*args: str, **_kw: Any) -> Any:
+        calls.append(args)
+        return _run(76, dict(UNRESP))
+
+    monkeypatch.setattr(al, "run_browser", run)
+    assert al.promote_action("app") == 1
+    assert "trial budget: refunded" in capsys.readouterr().out
+    assert "trial" not in als.site_states()["app"]
+    rec = als.checks()["app"]
+    assert rec["code"] == "browser_unresponsive" and not rec.get("invalid_streak")
+    # another claim is available without -E
+    assert al.promote_action("app") == 1
+    assert calls == [("login", "app"), ("login", "app")]
+
+
+def test_t_of_a_pending_site_with_an_unresponsive_child_refunds(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = _view()
+    _listing(monkeypatch, view)
+    calls: list = []
+
+    def run(*args: str, **_kw: Any) -> Any:
+        calls.append(args)
+        return _run(76, dict(UNRESP))
+
+    monkeypatch.setattr(al, "run_browser", run)
+    assert al._run_test("app") == 76
+    assert "trial budget: refunded" in capsys.readouterr().out
+    assert "trial" not in als.site_states()["app"]
+    assert not als.checks()["app"].get("invalid_streak")
+    assert al._run_test("app") == 76  # claimable again: no -E needed
+    assert [c[0] for c in calls] == ["login", "login"]  # never a probe after it

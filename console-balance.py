@@ -55,7 +55,7 @@ from agent_login_claude import CONSOLE_ACCOUNTS, SITE_INSTANCE, instance_users  
 from agent_login_jobs import (  # noqa: E402
     BUSY_RC,
     _browser,
-    browser_mode,
+    browser_liveness,
     browser_timeout,
     run_browser,
 )
@@ -437,22 +437,26 @@ def merge(
 
 
 @contextlib.contextmanager
-def instance(inst: str) -> Iterator[bool]:
+def instance(inst: str) -> Iterator[str]:
     """Point browser.py at instance `inst` ('' = the shared one). A named
-    instance that is down is started for the run and ALWAYS stopped again
-    afterwards (even when its start was slow), unless a client uses it then.
-    Yields whether a browser answers."""
+    instance that is CONFIRMED down is started for the run and ALWAYS stopped
+    again afterwards (even when its start was slow), unless a client uses it
+    then. Yields "up", "down" or "unknown" (CDP did not answer: busy — never
+    started, never stopped, tp#3206)."""
     old = os.environ.get("CLAUDE_BROWSER_INSTANCE")
     os.environ["CLAUDE_BROWSER_INSTANCE"] = inst
     started = False
     try:
-        if inst and browser_mode() is None:
+        live = browser_liveness()
+        if inst and live == "down":
             started = True
             _browser("up", quiet=True, timeout_s=browser_timeout("up"))
             deadline = time.monotonic() + UP_WAIT_S
-            while browser_mode() is None and time.monotonic() < deadline:
+            live = browser_liveness()
+            while live == "down" and time.monotonic() < deadline:
                 time.sleep(1.0)
-        yield browser_mode() is not None
+                live = browser_liveness()
+        yield live if live in ("down", "unknown") else "up"
     finally:
         if started:
             users = instance_users()
@@ -488,8 +492,10 @@ def read_account(label: str) -> tuple[str, str, dict[str, Any] | None]:
     run): ``cloud_credit`` (dict or None) or, when that read failed, only
     ``cloud_error`` — the Console figures are good either way."""
     site = ACCOUNTS[label]
-    with instance(SITE_INSTANCE.get(site, "")) as up:
-        if not up:
+    with instance(SITE_INSTANCE.get(site, "")) as live:
+        if live == "unknown":  # busy, not down: a later run reads it
+            return "busy", "the browser did not answer CDP (busy) — not read", None
+        if live != "up":
             return "browser_down", "the browser instance did not start", None
         run = _eval(PAGE_URL, PAGE_JS)
         cloud = _eval(CLOUD_URL, CLOUD_JS) if run.rc == 0 else None

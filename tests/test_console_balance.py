@@ -147,7 +147,7 @@ def _fake_browser(monkeypatch: pytest.MonkeyPatch):
 
     @contextlib.contextmanager
     def instance(_inst: str):
-        yield True
+        yield "up"
 
     def run_browser(_verb: str, *args: Any, **_k: Any) -> _Run:
         if cb.CLOUD_URL in args:
@@ -379,3 +379,29 @@ def test_a_failed_cloud_read_keeps_the_last_good_credit(
         "no answer"
         in cb.run_account("work", tmp_path, force=True, dry_run=True)[1]["cloud_error"]
     )
+
+
+@pytest.mark.parametrize(
+    ("live", "status", "calls"),
+    [("unknown", "busy", []), ("down", "browser_down", [("up",), ("down",)])],
+)
+def test_an_unresponsive_instance_is_neither_started_nor_stopped(
+    monkeypatch: pytest.MonkeyPatch, live: str, status: str, calls: list
+) -> None:
+    """tp#3206: a private instance whose CDP did not answer is "busy" (not
+    read, a later run reads it) — no `up`, no `down`; only a confirmed down
+    one is started for the read and stopped again."""
+    ran: list = []
+
+    def browser(*args: str, **_k: Any) -> int:
+        ran.append(args)
+        return 0
+
+    monkeypatch.setattr(cb, "browser_liveness", lambda: live)
+    monkeypatch.setattr(cb, "_browser", browser)
+    monkeypatch.setattr(cb, "instance_users", lambda: None)
+    monkeypatch.setattr(cb, "UP_WAIT_S", 0.0)
+    monkeypatch.setattr(cb, "run_browser", lambda *_a, **_k: pytest.fail("read"))
+    got, why, data = cb.read_account("private")
+    assert (got, data) == (status, None) and why
+    assert ran == calls

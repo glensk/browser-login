@@ -167,10 +167,11 @@ from agent_login_jobs import (  # noqa: E402
     SNAPSHOT_LABEL,
     TAB_REAPER_INTERVAL_S,
     TAB_REAPER_LABEL,
+    UNRESPONSIVE_RC,
     BrowserRun,
     _browser,
     agent_plists,
-    browser_mode,
+    browser_liveness,
     browser_timeout,
     daily_loaded,
     guided_busy,
@@ -2325,6 +2326,8 @@ def derived_result(run: BrowserRun) -> dict:  # pylint: disable=too-many-return-
         return {"phase": "precheck", "code": "broker_unavailable"}
     if rc == BUSY_RC:
         return {"phase": "precheck", "code": "busy"}
+    if rc == UNRESPONSIVE_RC:  # no record: when it stopped is unknown (spent)
+        return {"phase": "unknown", "code": "browser_unresponsive", "submitted": None}
     if rc == 0:
         return {"phase": "ok", "code": "ok"}
     return {"phase": "unknown", "code": "internal"}
@@ -2445,7 +2448,10 @@ def _test_site(site: str) -> int:
     if not inst:
         return _run_test(site)
     with instance_session(inst) as sess:
-        if not sess.up:
+        if sess.unknown:  # tp#3206: busy, not down — no start, no test
+            print(f"⏸  {site}: the {inst} browser did not answer (busy) — not tested")
+            rc = UNRESPONSIVE_RC
+        elif not sess.up:
             print(f"❌ {site}: the {inst} browser does not start (browser.py up)")
             rc = 1
         else:
@@ -2480,7 +2486,10 @@ def broker_instance(site: str) -> str:
     return inst if inst in identity.ROLE_INSTANCES else ""
 
 
-def _run_test(site: str) -> int:
+# One return per way a test ends (assisted, gate, kill, browser stop, verdict).
+def _run_test(  # pylint: disable=too-many-return-statements,too-many-branches
+    site: str,
+) -> int:
     """`run_test`'s body, in the current browser instance."""
     if site in ASSISTED_SITES or _eduid_sso_assisted(site) or _no_submit_assisted(site):
         # its login needs you: -g; -t only checks
@@ -2521,10 +2530,20 @@ def _run_test(site: str) -> int:
         record_check(site, False, failed, res)
         return 1 if login.rc is None else login.rc
     login_rc = int(login.rc or 0)
+    stop = browser_stop(login_rc, res)
+    if stop is not None:  # tp#3206: not checked — unknown, no probe
+        print(f"⏸  {site}: {stop[0]}")
+        record_check(site, None, stop[0], stop[1])
+        return login_rc
     if login_rc != 0:
         print(f"❌ login {site} failed (exit {login_rc}) at {res.get('phase')}")
     print(f"▶ browser.py logged-in {site}  (positive check on the check URL)")
     rc, check = probe(site, quiet=False)
+    stop = browser_stop(rc, check)
+    if stop is not None:
+        print(f"⏸  {site}: {stop[0]}")
+        record_check(site, None, stop[0], stop[1])
+        return rc
     if BUSY_RC in (rc, login_rc):
         held = held_how(res=res) if login_rc == BUSY_RC else None
         how = held or BUSY_HOW
@@ -2659,6 +2678,13 @@ def assisted_probe(site: str) -> tuple[bool | None, str, dict | None]:
     """`assisted_check` plus browser.py's result record (a tri-state site's
     ``server`` / ``proof`` / ``cookie_days_left``), None when there is none."""
     with site_session(site) as sess:
+        if sess.unknown:  # tp#3206: it did not answer CDP — never "down"
+            inst = configured_instance(site)
+            return (
+                None,
+                f"could not tell — the {inst} browser did not answer (busy)",
+                None,
+            )
         if not sess.up:
             # tp#2717: nothing to ask — "cannot tell", never "logged out".
             inst = configured_instance(site)
@@ -2832,6 +2858,34 @@ def assisted_login(site: str, force: bool = False) -> int:
 
 BUSY_HOW = "busy: guided login in progress — skipped, re-check later"
 UNREACHABLE_HOW = "unreachable off-LAN (Cloudflare Access) — not checked"
+# tp#3206: browser.py stopped because the shared Chromium did not answer CDP
+# (exit 76, busy or overloaded) or was down — the site was NOT checked.
+UNRESPONSIVE_HOW = "the shared Chromium did not answer (busy) — not checked"
+BROWSER_DOWN_HOW = "the shared Chromium is down — not checked"
+BROWSER_STOP_CODES = frozenset({"browser_down", "browser_unresponsive"})
+
+
+def browser_stop(rc: int | None, res: dict | None) -> tuple[str, dict] | None:
+    """(how, record) when a `browser.py login`/`logged-in` run stopped because
+    the browser was unresponsive (exit 76) or down before any check (a
+    browser code in phase precheck), else None: the site is UNKNOWN then —
+    never "NOT logged in", no invalid-login streak (tp#3206). Callers test
+    it BEFORE the busy branch."""
+    r = res or {}
+    code = str(r.get("code") or "")
+    if rc == UNRESPONSIVE_RC or code == "browser_unresponsive":
+        if code in BROWSER_STOP_CODES:
+            return UNRESPONSIVE_HOW, r
+        return UNRESPONSIVE_HOW, {
+            **r,
+            "phase": r.get("phase") or "unknown",
+            "code": "browser_unresponsive",
+        }
+    if code == "browser_down" and r.get("phase") == "precheck":
+        return BROWSER_DOWN_HOW, r
+    return None
+
+
 # `recheck_gated`: the wait before the one re-check of a gated row — longer
 # than Chromium's ~5 min bad-proxy mark after a failed SOCKS connect.
 GATED_RECHECK_WAIT_S = 360.0
@@ -2899,6 +2953,9 @@ def ensure_logged_in(  # pylint: disable=too-many-return-statements
     never retried — the broker may have typed the password."""
     rc, check = probe(site)
     code = str((check or {}).get("code") or "")
+    stop = browser_stop(rc, check)
+    if stop is not None:  # tp#3206: not checked — unknown, never a login
+        return None, stop[0], stop[1]
     if rc == BUSY_RC:
         return None, BUSY_HOW, {"phase": "precheck", "code": "busy"}
     if rc != 0 and code == "access_gated":
@@ -3008,10 +3065,16 @@ def _after_login(  # pylint: disable=too-many-return-statements
         # WS5: the login's own verify ran the identity proof — its verdict is
         # final (a re-probe would cost another broker challenge, ≤ 2 a run).
         return _identity_login_outcome(run, res, routes)
+    stop = browser_stop(run.rc, res)
+    if stop is not None:  # tp#3206: unknown, never "NOT logged in"
+        return None, stop[0], stop[1]
     held = held_how(res=res) if run.rc == BUSY_RC else None
     if held:  # tp#965: a rotation holds the site — a skip like busy
         return None, held, res
     rc, check = probe(site)
+    stop = browser_stop(rc, check)
+    if stop is not None:
+        return None, stop[0], stop[1]
     if BUSY_RC in (rc, run.rc):
         return None, BUSY_HOW, {"phase": "precheck", "code": "busy"}
     if run.rc == LOGIN_TIMEOUT_RC:
@@ -3062,14 +3125,25 @@ def safari_fix(site: str) -> str:
     return f"run ./agent-login.py -t {site} and read its error (in {here})"
 
 
-def ensure_browser_up() -> bool:
-    """Start the shared Chromium (headless) when it is down. Every site check runs
-    through it: checking while it is down reports each site as logged out."""
-    if browser_mode() is not None:
-        return True
+def live_state() -> str:
+    """The current instance's liveness without starting anything: "up",
+    "down" or "unknown" (CDP did not answer: busy, never "down")."""
+    live = browser_liveness()
+    return live if live in ("down", "unknown") else "up"
+
+
+def ensure_browser_up() -> str:
+    """Start the shared Chromium (headless) when it is CONFIRMED down. Every
+    site check runs through it: checking while it is down reports each site
+    as logged out. "up", "down" (did not start) or "unknown" (it did not
+    answer CDP: busy or overloaded — never started, never restarted;
+    tp#3206)."""
+    state = live_state()
+    if state != "down":
+        return state
     print("▶ shared Chromium is down — starting it (browser.py up, headless)")
     _browser("up", quiet=True, timeout_s=browser_timeout("up"))
-    return browser_mode() is not None
+    return live_state()
 
 
 def _check_assisted_row(
@@ -3177,10 +3251,27 @@ def _record_assisted(
 ASSISTED_MAIL_STREAK = 2
 
 
-def recheck_deferred(deferred: list[str], failed: list[tuple[str, str]]) -> None:
+def recheck_deferred(
+    deferred: list[str],
+    failed: list[tuple[str, str]],
+    alive: Callable[[], object] | None = None,
+) -> None:
     """End of `-c`: the one re-probe of each assisted row that read "logged
-    out" earlier in this run; it decides this run's verdict only."""
-    for site in deferred:
+    out" earlier in this run; it decides this run's verdict only. `alive`
+    (`live_state`, never a start): a shared-instance row meets an unknown
+    (unresponsive) browser → it and the remaining rows are recorded unknown,
+    the re-checks stop (tp#3206)."""
+    for i, site in enumerate(deferred):
+        if alive is not None and not configured_instance(site) and alive() == "unknown":
+            print(f"⏸  {site}: {UNRESPONSIVE_HOW} — remaining re-checks skipped")
+            for rest in deferred[i:]:
+                record_check(
+                    rest,
+                    None,
+                    UNRESPONSIVE_HOW,
+                    {"phase": "precheck", "code": "browser_unresponsive"},
+                )
+            return
         ok, how, res = assisted_verdict(site)
         if ok is None:
             _record_unknown_assisted(site, how, res, failed)
@@ -3409,7 +3500,11 @@ def check_all(*, mail: bool = False) -> int:  # pylint: disable=too-many-branche
         print(f"⏸  no network ({NETWORK_HOST} does not resolve) — skipped, no mail")
         _record_unchecked(overview(), "offline", "no network — not checked")
         return 0
-    if not ensure_browser_up():
+    state = ensure_browser_up()
+    if state == "unknown":
+        return _browser_unknown_run()
+    _note_browser_unknown(False)
+    if state == "down":
         how = "down, and `browser.py up` did not start it"
         print(f"❌ shared Chromium: {how} — no site checked")
         _record_unchecked(overview(), "browser_down", f"shared Chromium {how}")
@@ -3437,16 +3532,71 @@ def check_all(*, mail: bool = False) -> int:  # pylint: disable=too-many-branche
         by_instance.setdefault(check_instance(row), []).append(row)
     deferred: list[str] = []
     gated: list[tuple[dict, float]] = []
-    for row in by_instance.pop("", []):
-        if not _check_row(row, failed, ensure_browser_up, deferred, gated):
-            break
-    recheck_deferred(deferred, failed)
+    _check_rows(by_instance.pop("", []), failed, ensure_browser_up, deferred, gated)
+    recheck_deferred(deferred, failed, live_state)
     for inst in identity.ROLE_INSTANCES:
         _check_role_instance(inst, by_instance.pop(inst, []), failed, gated)
     recheck_gated(gated, failed)
     if failed and mail:
         send_mail(*failure_mail(failed))
     return check_exit(failed)
+
+
+# tp#3206: consecutive `-c` runs whose shared Chromium did not answer CDP.
+BROWSER_UNKNOWN_FILE = "browser-unknown.json"
+BROWSER_UNKNOWN_MAIL_RUNS = 2
+
+
+def _note_browser_unknown(unknown: bool, now: float | None = None) -> tuple[int, bool]:
+    """Count this `-c` run in the unknown-browser streak (`unknown`) or end
+    the streak: (consecutive unknown runs, mail now?). The mail goes once per
+    streak, at its BROWSER_UNKNOWN_MAIL_RUNS-th run. Unreadable state counts
+    as a first run (silent)."""
+    out = {"runs": 1, "mail": False}
+
+    def bump(data: dict) -> None:
+        if not unknown:
+            data.clear()
+            out["runs"] = 0
+            return
+        runs = int(data.get("runs") or 0) + 1
+        mail = runs >= BROWSER_UNKNOWN_MAIL_RUNS and not data.get("mailed")
+        data.update(
+            runs=runs,
+            since=data.get("since") or (time.time() if now is None else now),
+            mailed=bool(data.get("mailed")) or mail,
+        )
+        out.update(runs=runs, mail=mail)
+
+    try:
+        if not unknown and not als.read(BROWSER_UNKNOWN_FILE).get("runs"):
+            return 0, False  # nothing to end: no write
+        als.update(BROWSER_UNKNOWN_FILE, bump)
+    except (als.StateError, OSError, ValueError, TypeError):
+        return (1, False) if unknown else (0, False)
+    return int(out["runs"]), bool(out["mail"])
+
+
+def _browser_unknown_run() -> int:
+    """`-c` when the shared Chromium did not answer CDP (busy, overloaded):
+    every row unknown `browser_unresponsive`, never "down", no start, no
+    restart. The first such run is silent (exit 0); from the second
+    consecutive one it exits 1, and that second run sends ONE mail."""
+    print("⏸  shared Chromium did not answer (busy) — no site checked")
+    _record_unchecked(overview(), "browser_unresponsive", UNRESPONSIVE_HOW)
+    runs, mail_now = _note_browser_unknown(True)
+    if runs < BROWSER_UNKNOWN_MAIL_RUNS:
+        return 0
+    fix = "run `browser.py down` then `browser.py up`"
+    print(f"❌ shared Chromium did not answer CDP on {runs} consecutive runs — {fix}")
+    if mail_now:
+        send_mail(
+            "agent-login: shared Chromium does not answer",
+            "The shared Chromium did not answer CDP on two consecutive daily "
+            f"agent-login runs — {fix}, then ./agent-login.py -c.\n"
+            "No site was checked (every row is recorded unknown).\n",
+        )
+    return 1
 
 
 def check_exit(failed: list[tuple[str, str]]) -> int:
@@ -3526,9 +3676,7 @@ def recheck_gated(
         print(f"⏳ behind Cloudflare Access: {sites} — one re-check in {wait:.0f} s")
         sleep(wait)
     shared = [row for row, _at in gated if check_instance(row) == ""]
-    for row in shared:
-        if not _check_row(row, failed, ensure_browser_up):
-            break
+    _check_rows(shared, failed, ensure_browser_up)
     for inst in identity.ROLE_INSTANCES:
         rows = [row for row, _at in gated if check_instance(row) == inst]
         if rows:
@@ -3553,7 +3701,20 @@ def _check_role_instance(
     if not busy:
         return
     with instance_session(inst) as sess:
-        if not sess.up:
+        if sess.unknown:  # did not answer CDP: never started, never stopped
+            print(f"⏸  {inst} browser: {UNRESPONSIVE_HOW} — its sites not checked")
+            for row in busy:
+                record_check(
+                    row["site"],
+                    None,
+                    UNRESPONSIVE_HOW,
+                    {
+                        "phase": "precheck",
+                        "code": "browser_unresponsive",
+                        "instance": inst,
+                    },
+                )
+        elif not sess.up:
             how = f"the {inst} browser is down and `browser.py up` did not start it"
             print(f"❌ {inst} browser: {how} — its sites not checked")
             failed.append((f"{inst} browser", how))
@@ -3565,26 +3726,44 @@ def _check_role_instance(
                     {"phase": "precheck", "code": "browser_down", "instance": inst},
                 )
         else:
-            for row in busy:
-                if not _check_row(
-                    row, failed, lambda: browser_mode() is not None, gated=gated
-                ):
-                    break
+            _check_rows(busy, failed, live_state, gated=gated)
     for problem in sess.problems:  # a failed stop, an unreadable client list
         print(f"❌ {problem}")
         failed.append((f"{inst} browser", problem))
+
+
+def _check_rows(
+    rows: list[dict],
+    failed: list[tuple[str, str]],
+    alive: Callable[[], object],
+    deferred: list[str] | None = None,
+    gated: list[tuple[dict, float]] | None = None,
+) -> None:
+    """`_check_row` over `rows` until one says stop; after an unknown
+    (unresponsive) browser the rows not reached are recorded unknown too."""
+    for i, row in enumerate(rows):
+        end = _check_row(row, failed, alive, deferred, gated)
+        if end is None:
+            _record_unchecked(
+                {"rows": rows[i + 1 :]}, "browser_unresponsive", UNRESPONSIVE_HOW
+            )
+        if not end:
+            return
 
 
 # One return per way a row ends (skipped, recorded, checked, browser gone).
 def _check_row(  # pylint: disable=too-many-return-statements
     row: dict,
     failed: list[tuple[str, str]],
-    alive: Callable[[], bool],
+    alive: Callable[[], object],
     deferred: list[str] | None = None,
     gated: list[tuple[dict, float]] | None = None,
-) -> bool:
+) -> bool | None:
     """`-c` for one row in the CURRENT browser instance; False when the
-    browser went away (the caller stops: never fail every remaining site).
+    browser went away (the caller stops: never fail every remaining site),
+    None when it did not answer CDP (`alive()` "unknown": the row is recorded
+    unknown, the caller stops and records the rest unknown — no `up`).
+    `alive()`: "up" (or any other truthy answer), "down"/False, "unknown".
     `deferred`: where a first-failed assisted row waits for its re-probe;
     `gated`: where a row whose check met Cloudflare Access waits for its one
     re-check (`recheck_gated`; it is recorded `unknown` at once all the same)."""
@@ -3628,7 +3807,17 @@ def _check_row(  # pylint: disable=too-many-return-statements
             },
         )
         return True
-    if not alive():
+    state = alive()
+    if state == "unknown":
+        print(f"⏸  {site}: {UNRESPONSIVE_HOW} — remaining sites not checked")
+        record_check(
+            site,
+            None,
+            UNRESPONSIVE_HOW,
+            {"phase": "precheck", "code": "browser_unresponsive", "instance": inst},
+        )
+        return None
+    if not state or state == "down":
         # The browser went away mid-run: stop instead of failing every site.
         how = "the browser went down mid-run and did not restart"
         print(f"❌ {site}: {how} — remaining sites not checked")
@@ -3977,6 +4166,9 @@ def _trial_login(site: str) -> dict:
         if failed is not None:
             _quarantine_after_kill(site, run)
             record_check(site, False, failed, res)
+        elif (stop := browser_stop(run.rc, res)) is not None:
+            print(f"⏸  {site}: {stop[0]}")
+            record_check(site, None, stop[0], stop[1])
         elif run.rc == 0:
             record_check(site, True, "logged in (promotion login)", res)
         elif run.rc == BUSY_RC:
@@ -4177,7 +4369,11 @@ def _budgeted_login(site: str, claimed: bool) -> BrowserRun:
             # out of it (the child may have run) leaves None: spent.
             res = derived_result(run) if run is not None else None
             with contextlib.suppress(als.StateError, OSError):
-                als.finish_trial(site, res)
+                spent = als.finish_trial(site, res)
+                print(
+                    "  trial budget: "
+                    + ("spent" if spent else "refunded (no password sent)")
+                )
 
 
 def _trial_claim_for_test(site: str) -> tuple[bool, str | None]:
@@ -6325,7 +6521,11 @@ def refresh_pass() -> int:
     if not wait_for_network(timeout_s=REFRESH_NETWORK_WAIT_S):
         print(f"⏸  no network ({NETWORK_HOST}) — refresh pass skipped")
         return 0
-    if not ensure_browser_up():
+    state = ensure_browser_up()
+    if state == "unknown":
+        print("⏸  shared Chromium did not answer (busy) — refresh pass skipped")
+        return 0
+    if state == "down":
         print("❌ shared Chromium down and `browser.py up` failed — no refresh")
         return 1
     _browser("reap-owned", quiet=True, timeout_s=browser_timeout("reap-owned"))
