@@ -47,6 +47,11 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
 - A live maintenance record (guided login) makes new registrations and `down`/`switch`
   exit 75 (`BUSY_RC`); 75 is NOT "logged out" — skip and re-check, never `login`, never
   a failure mail. Never add an exemption or a non-interactive way into `assisted-login`.
+- CDP liveness is `up`/`down`/`unresponsive` (`status -a` JSON): only a refused
+  connection is `down` and may start a browser; `unresponsive` exits 76
+  (`UNRESPONSIVE_RC`), is unknown (never logged out), never restarted. `-c` mails once on
+  the second consecutive unknown run. A browser stop refunds a promotion trial only when
+  `browser.py` proves no broker request was sent.
 - Never interfere with the user's desktop: no app activation, no window raising, never
   call `page.bring_to_front()` directly; a step that needs Albert returns
   `NEEDS_ALBERT_RC` (4) via `_guided_login_allowed`.

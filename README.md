@@ -67,6 +67,9 @@ browser.py up                 # launch the shared Chromium, always HEADLESS (ide
                               #   -H is a no-op kept for compatibility)
 browser.py status             # CDP health, version, open tabs (origins only; -f full URLs) + the lifecycle record
 browser.py status -p          # + probe every tab over raw CDP: marks '⚠ unresponsive' / '? indeterminate'
+browser.py status -a          # --availability, for scripts: one JSON object {"state": "up|down|unresponsive",
+                              #   "mode": "headless|headed|null"}, exit 0 up / 1 down / 76 unresponsive;
+                              #   no tab list, no client registration, no lifecycle action (tp#3206)
 browser.py close-hung [-y]    # close tabs that answer no CDP command (asks first; see Troubleshooting)
 browser.py switch headless    # revert a headed browser (stop + relaunch, logins persist);
                               #   `switch headed` only inside a guided login (else exit 2)
@@ -855,6 +858,13 @@ status, code, redacted detail), because the next check overwrites `detail`.
 `agent-login.py -H [SITE]` lists them (`-j`: JSON); `-t SITE` prints the newest
 three after its verdict.
 
+A browser stop has its own two codes, `browser_down` and `browser_unresponsive`.
+Before the broker `login` request is sent (and for `logged-in`) the record reads
+`precheck` with `submitted: false`; the site was not checked. After the request
+the record keeps the phase it had reached, with `submitted: null`.
+`agent-login.py` records a `precheck` browser stop, and any unresponsive one
+(exit 76), as unknown rather than NOT logged in.
+
 `browser.py login SITE -G` (`--diag`) asks the broker for `bundle_diag` (request
 field `"diag": true`, audit-logged as `diag`): every cookie its profile holds on,
 under or above the item's scope hosts — domain, path, name, session, httpOnly,
@@ -964,6 +974,10 @@ that actually happened in October 2026.
      `site-state.json`. It is refunded only when the record proves the
      password was never sent. `./agent-login.py -E SITE` re-arms it after a
      review (audited; `-Q` releases only a quarantine).
+   - A browser that is down or unresponsive counts as that proof only when
+     `browser.py`'s record shows it stopped before sending the broker request
+     (`precheck`, `submitted: false`). A stop after the request, or exit 76
+     with no record, spends the budget.
    - `-t SITE` on a site that is not usable takes the same budget.
    - A promotion holds for ONE configuration: the digest of what the vault
      item says (`onboarding.config_canon`, versioned `CONFIG_V`; never a
@@ -1568,6 +1582,23 @@ suite.
 
 ## Troubleshooting
 
+**`? Shared browser is UNRESPONSIVE … — not restarted` (exit 76).** Liveness has
+three verdicts (tp#3206). `down` means the CDP port refused the connection; only
+that verdict lets a tool start a browser. A timeout, reset or unreadable answer
+is retried (2, 4, 8 s, at most 15 s in total) and then reads `unresponsive`:
+usually a busy or overloaded machine, so retry later. `status`, `up`, `switch`,
+`login`, `logged-in`, `open` and `eval` exit 76 and never start or restart it
+(75 stays "a guided login owns the browser"). This is about the whole browser,
+not the single hung tab of the next entry. If it keeps not answering, restart it
+by hand: `browser.py down`, then `browser.py up`.
+
+`agent-login.py` reads liveness through `browser.py status -a` and treats an
+unresponsive browser as unknown, never as down or logged out: it neither starts
+nor stops it. The first `-c` run that meets an unresponsive shared Chromium
+records every row `browser_unresponsive` and exits 0 without mail. A second
+consecutive one exits 1 and sends one mail; later runs of the same streak exit 1
+without another. A run that finds the browser `up` or `down` ends the streak.
+
 **`open` / `eval` / `doctor` / `login` fail with "could not attach … within
 30s" while `status` works.** One tab's renderer stopped answering CDP — seen
 on 2026-09-29 with a Cloudflare Access sign-in tab stuck mid-navigation
@@ -1615,7 +1646,9 @@ stopped again. Each account's result is written atomically (0600) to
 `~/.local/state/console-balance/<work|private>.json` (`-o` / `CONSOLE_BALANCE_DIR`),
 the schema ccc reads as `balance_json:<path>`. A failed run keeps the last good
 figures and their `measured_at` and sets a typed `status` (`logged_out`,
-`wrong_account`, `browser_down`, `busy`, `timeout`, `page_error`); a logged-out
+`wrong_account`, `browser_down`, `busy`, `timeout`, `page_error`; a browser that
+does not answer CDP reads `busy`, not `browser_down`, and is neither started nor
+stopped); a logged-out
 account is not retried for 6 h (`-f` retries now), so the 4-hourly run does not
 start the private browser for a dead session. Exit 0 all read,
 2 logged out / wrong account, 1 other failure.
