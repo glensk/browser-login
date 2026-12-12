@@ -76,6 +76,11 @@ TAB_REAPER_INTERVAL_S = 2 * 3600
 CONSOLE_BALANCE_LABEL = "com.albert.console-balance"
 CONSOLE_BALANCE_INTERVAL_S = 4 * 3600  # tp#1963: was hourly
 CONSOLE_BALANCE_PY = Path(__file__).resolve().parent / "console-balance.py"
+# tp#3152 B71: home-manager (infra/nix-config modules/home/launchd/singleton.nix)
+# installs these jobs as its own read-only plists on the primary Mac, so -I and -U
+# never write, boot out or remove them (a second writer of the label would undo
+# the other); `agent_plists()` keeps rendering them as the reference (-P).
+HM_OWNED: frozenset[str] = frozenset({CONSOLE_BALANCE_LABEL})
 # tp#1468: the Access team-cookie sweep (`browser.py sweep-access -A -q -S`) of
 # every running shared-browser instance: drops a Cloudflare Access team-domain
 # cookie within a minute, whichever client navigated there. `-S`: a busy pass
@@ -301,6 +306,12 @@ def agent_plists() -> list[tuple[str, str, str]]:
     ]
 
 
+def managed_plists() -> list[tuple[str, str, str]]:
+    """`agent_plists()` minus the jobs home-manager owns (`HM_OWNED`): the set
+    -I installs and -U removes. Pure."""
+    return [job for job in agent_plists() if job[0] not in HM_OWNED]
+
+
 def _launchctl(*args: str) -> int:
     """`launchctl ARGS` (output discarded); its exit code."""
     return subprocess.run(
@@ -332,8 +343,11 @@ def install_daily() -> int:
     snapshot, refresh pass, tab reaper, Console balance, Access team-cookie
     sweep, Safari keep-alive) as ONE transaction: on any failure every label it touched
     is booted out, the previous plist files are restored and the agents
-    that were loaded before are loaded again — never a partial set."""
-    jobs = agent_plists()
+    that were loaded before are loaded again — never a partial set. The jobs
+    home-manager owns (`HM_OWNED`) are left alone."""
+    for label in sorted(HM_OWNED):
+        print(f"⏭ skipped {label}: home-manager owns it (nix-config singleton.nix)")
+    jobs = managed_plists()
     before = {label: _loaded(label) for label, _t, _w in jobs}
     backups: dict[str, str | None] = {}
     for label, _text, _what in jobs:
@@ -388,8 +402,8 @@ def _rollback(
 
 
 def uninstall_daily() -> int:
-    """Unload + remove every agent-login LaunchAgent."""
-    for label, _text, _what in agent_plists():
+    """Unload + remove every agent-login LaunchAgent home-manager does not own."""
+    for label, _text, _what in managed_plists():
         _bootout(label)
         _plist_path(label).unlink(missing_ok=True)
         print(f"removed {label}")

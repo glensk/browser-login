@@ -731,17 +731,49 @@ def test_uninstall_removes_the_access_sweep(
     for label, text, _what in jobs.agent_plists():
         (tmp_path / f"{label}.plist").write_text(text)
     assert jobs.uninstall_daily() == 0
-    assert not list(tmp_path.glob("*.plist"))
+    # tp#3152 B71: home-manager's own job stays, untouched
+    left = [p.name for p in tmp_path.glob("*.plist")]
+    assert left == [f"{label}.plist" for label in sorted(jobs.HM_OWNED)]
     assert any(b.endswith(jobs.ACCESS_SWEEP_LABEL) for b in booted)
+    assert not [b for b in booted if b.endswith(tuple(jobs.HM_OWNED))]
+
+
+def test_install_and_uninstall_leave_the_home_manager_jobs_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """tp#3152 B71: home-manager (nix-config singleton.nix) owns the Console balance
+    job, so -I writes no plist and runs no launchctl for it, and -U leaves its plist;
+    -P (`agent_plists()`) still renders it as the reference."""
+    assert jobs.CONSOLE_BALANCE_LABEL in jobs.HM_OWNED
+    monkeypatch.setattr(jobs, "_plist_path", lambda label: tmp_path / f"{label}.plist")
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*args: str) -> int:
+        calls.append(args)
+        return 113 if args[0] == "print" else 0
+
+    monkeypatch.setattr(jobs, "_launchctl", fake)
+    assert jobs.install_daily() == 0
+    assert not [c for c in calls if any(label in c[-1] for label in jobs.HM_OWNED)]
+    written = {p.name for p in tmp_path.glob("*.plist")}
+    assert written == {f"{label}.plist" for label, _t, _w in jobs.managed_plists()}
+    assert (
+        f"skipped {jobs.CONSOLE_BALANCE_LABEL}: home-manager owns it"
+        in capsys.readouterr().out
+    )
+    assert jobs.CONSOLE_BALANCE_LABEL in {
+        label for label, _t, _w in jobs.agent_plists()
+    }
 
 
 def test_install_rolls_back_when_the_access_sweep_itself_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The NEW job fails to bootstrap: every agent goes back to its old plist
-    and load state; the sweep's own plist (none before) is gone again."""
+    and load state; the sweep's own plist (none before) is gone again. The
+    home-manager job (tp#3152 B71) is not part of the transaction."""
     monkeypatch.setattr(jobs, "_plist_path", lambda label: tmp_path / f"{label}.plist")
-    labels = [label for label, _t, _w in jobs.agent_plists()]
+    labels = [label for label, _t, _w in jobs.managed_plists()]
     assert labels[-1] == jobs.ACCESS_SWEEP_LABEL
     old = [label for label in labels if label != jobs.ACCESS_SWEEP_LABEL]
     for label in old:

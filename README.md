@@ -605,8 +605,9 @@ browser.py reap -o -q               # only dead owners' tabs + orphan markers (w
   `LowPriorityIO`): it drops any Cloudflare Access team cookie from every
   running instance (Security, tp#1468); log
   `~/Library/Logs/com.albert.browser-access-sweep.log` (quiet: only drops and
-  failures). All six jobs (`agent-login.py -P` prints them) are installed as
-  one transaction by `agent-login.py -I` and removed by `-U`.
+  failures). `agent-login.py -P` prints all seven jobs; `-I` installs the six
+  it owns as one transaction and `-U` removes them. The seventh,
+  `com.albert.console-balance`, belongs to home-manager (tp#3152 B71, below).
 - **Agents that need a tab for long** (a dashboard they come back to) pin it:
   `open -N -k URL`, `keep <id>` or `keep -o <origin>`. A closed tab costs only
   a reload — the session lives in the profile's cookies.
@@ -1684,9 +1685,11 @@ reading: the last good `cloud_credit` stays with its old `measured_at` and
 ./console-balance.py -a private -f    # retry a logged-out account now
 ```
 
-Schedule: LaunchAgent `com.albert.console-balance` (installed by
-`./agent-login.py -I` with the others) runs `console-balance.py -q` every 4 hours and at
-load; log `~/Library/Logs/com.albert.console-balance.log`.
+Schedule: LaunchAgent `com.albert.console-balance` runs `console-balance.py -q` every 4
+hours and at load; log `~/Library/Logs/com.albert.console-balance.log`. home-manager
+installs it (tp#3152 B71: infra/nix-config `modules/home/launchd/singleton.nix`, primary
+Mac only, through `singleton-guard`); `agent-login.py -I`/`-U` skip it
+(`agent_login_jobs.HM_OWNED`), `-P` still prints it as the reference.
 
 ## How other tools consume it
 
@@ -1944,9 +1947,9 @@ Fill-only items (`agent_fill_only = true`, tp#1082): the broker never logs in wi
 | `-k`, `--keep-alive` | Safari keep-alive (LaunchAgent com.albert.agent-login-safari-keepalive, every 30 min): for each keep-alive site (cscs) prove Albert's Safari session in a background tab (closed again, no focus change); only when that did not see it (not seen or could not tell), Albert is active, the site is not quarantined, no guided login runs and its 6-h attempt cooldown (1 h after a -O proof that typed nothing; 2 min slack) is over: the -O proof, and only on safari_logged_out the -L SITE -s login (no page opened). Exit 4, a failed re-login or 3 runs in a row without a proven session → one notification per site per 6 h (macOS banner; gog mail when it fails) |
 | `-K`, `--keychain` | rescan the login keychain (~15 s) and list every item (names only) with whether agents can read it |
 | `-A`, `--agents` | print the summary agent sessions get at start (the agents file) |
-| `-I`, `--install-daily` | install + load the LaunchAgents com.albert.agent-login-check (`-c` daily 09:15), com.albert.agent-login-snapshot (`-S` every 30 min), com.albert.agent-login-refresh (`-R` every 6 h), com.albert.browser-tab-reaper (`browser.py reap` every 2 h), com.albert.console-balance (`console-balance.py` every 4 h), com.albert.agent-login-safari-keepalive (`-k` every 30 min) and com.albert.browser-access-sweep (`browser.py sweep-access` every 60 s) as one transaction (any failure restores the previous set); each job runs under mydotfiles `log-ts.py --` (started by the venv python3), which keeps per-run CPU in `~/.local/state/job-cpu/<label>.json` (tp#1963) |
+| `-I`, `--install-daily` | install + load the LaunchAgents com.albert.agent-login-check (`-c` daily 09:15), com.albert.agent-login-snapshot (`-S` every 30 min), com.albert.agent-login-refresh (`-R` every 6 h), com.albert.browser-tab-reaper (`browser.py reap` every 2 h), com.albert.agent-login-safari-keepalive (`-k` every 30 min) and com.albert.browser-access-sweep (`browser.py sweep-access` every 60 s) as one transaction (any failure restores the previous set); com.albert.console-balance belongs to home-manager (nix-config) and is skipped; each job runs under mydotfiles `log-ts.py --` (started by the venv python3), which keeps per-run CPU in `~/.local/state/job-cpu/<label>.json` (tp#1963) |
 | `-U`, `--uninstall-daily` | unload + remove all 6 LaunchAgents of -I |
-| `-P`, `--print-plist` | print all 6 LaunchAgent plists of -I (writes nothing) |
+| `-P`, `--print-plist` | print all 7 LaunchAgent plists of -I, home-manager's console-balance included (writes nothing) |
 | `-j`, `--json` | print the overview (with -x: the matrix) as JSON |
 | `-x`, `--matrix` | the acceptance matrix: one row per login (consumer, privilege, sentinel, scope, attempt group, refresh, stage, limit, last phase) |
 | `-p`, `--promote` `SITE` | the ONE promotion transaction (pending -> usable for scheduled logins): a fresh listing, the onboarding review, then a fresh strict ok of this configuration on record, or ONE budgeted `browser.py login` (no retry); audited |

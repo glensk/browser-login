@@ -149,7 +149,6 @@ from agent_login_jobs import (  # noqa: E402
     ACCESS_SWEEP_INTERVAL_S,
     ACCESS_SWEEP_LABEL,
     BUSY_RC,
-    CONSOLE_BALANCE_INTERVAL_S,
     CONSOLE_BALANCE_LABEL,
     KILLED_RC,
     LAUNCH_HOUR,
@@ -178,6 +177,7 @@ from agent_login_jobs import (  # noqa: E402
     guided_window,
     install_daily,
     login_timeout_s,
+    managed_plists,
     recover_stale_guided_login,
     run_browser,
     safari_sessions,
@@ -6635,17 +6635,17 @@ def build_parser() -> argparse.ArgumentParser:
         f"(`-S` every {SNAPSHOT_INTERVAL_S // 60} min), {REFRESH_LABEL} "
         f"(`-R` every {REFRESH_INTERVAL_S // 3600} h), {TAB_REAPER_LABEL} "
         f"(`browser.py reap` every {TAB_REAPER_INTERVAL_S // 3600} h), "
-        f"{CONSOLE_BALANCE_LABEL} (`console-balance.py` every "
-        f"{CONSOLE_BALANCE_INTERVAL_S // 60} min), {ACCESS_SWEEP_LABEL} "
+        f"{ACCESS_SWEEP_LABEL} "
         f"(`browser.py sweep-access` every {ACCESS_SWEEP_INTERVAL_S} s) and "
         f"{SAFARI_KEEPALIVE_LABEL} (`-k` every {SAFARI_KEEPALIVE_INTERVAL_S // 60} "
-        "min) as one transaction (any failure restores the previous set)",
+        "min) as one transaction (any failure restores the previous set); "
+        f"{CONSOLE_BALANCE_LABEL} belongs to home-manager (nix-config) and is skipped",
     )
     ap.add_argument(
         "-U",
         "--uninstall-daily",
         action="store_true",
-        help=f"unload + remove all {len(agent_plists())} LaunchAgents of -I",
+        help=f"unload + remove all {len(managed_plists())} LaunchAgents of -I",
     )
     ap.add_argument(
         "-P",
