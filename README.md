@@ -1537,6 +1537,11 @@ homeproxy down, the `; DIRECT` fallback gives today's behaviour (Access).
 
 ### Albert's Safari: the macOS system PAC (nix-config, tp#3205, tp#3209)
 
+**Currently off on m1 (since 2026-12-14):** any macOS system proxy makes macOS disable the
+Private Relay path, which breaks Mail Privacy Protection; see nix-config
+`hosts/m1/flake-vars.nix`. Safari/native apps off-LAN hit the Access login again; Chromium
+is unaffected. What follows describes the mechanism when it is on.
+
 Safari (and every app that honours the macOS system proxy) takes the same
 dom42 route through a system proxy auto-config, so it skips the Access 2FA page
 too. The PAC lives in **nix-config** (`files/system-pac.py`): the home-manager
