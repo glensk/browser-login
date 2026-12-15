@@ -134,8 +134,9 @@ CLOUD = {
 
 
 class _Run:
-    def __init__(self, rc: int, stdout: str) -> None:
+    def __init__(self, rc: int, stdout: str, stderr: str = "") -> None:
         self.rc, self.stdout, self.killed = rc, stdout, False
+        self.stderr = stderr
 
 
 @pytest.fixture(name="fake_browser")
@@ -143,18 +144,28 @@ def _fake_browser(monkeypatch: pytest.MonkeyPatch):
     """`read_account` against a canned page answer; no browser instance."""
     import contextlib
 
-    answer: dict[str, Any] = {"rc": 0, "page": PAGE, "cloud": CLOUD, "cloud_rc": 0}
+    answer: dict[str, Any] = {
+        "rc": 0,
+        "page": PAGE,
+        "cloud": CLOUD,
+        "cloud_rc": 0,
+        "stderr": "",
+    }
 
     @contextlib.contextmanager
     def instance(_inst: str):
-        yield "up"
+        yield "up", ""
 
     def run_browser(_verb: str, *args: Any, **_k: Any) -> _Run:
         if cb.CLOUD_URL in args:
             return _Run(
                 answer["cloud_rc"], json.dumps(json.dumps(answer["cloud"])) + "\n"
             )
-        return _Run(answer["rc"], json.dumps(json.dumps(answer["page"])) + "\n")
+        return _Run(
+            answer["rc"],
+            json.dumps(json.dumps(answer["page"])) + "\n",
+            answer["stderr"],
+        )
 
     monkeypatch.setattr(cb, "instance", instance)
     monkeypatch.setattr(cb, "run_browser", run_browser)
@@ -163,7 +174,7 @@ def _fake_browser(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.mark.usefixtures("fake_browser")
 def test_run_writes_a_0600_file_atomically(tmp_path: Path) -> None:
-    status, data = cb.run_account("work", tmp_path, force=False, dry_run=False)
+    status, data, _error = cb.run_account("work", tmp_path, force=False, dry_run=False)
     assert status == "ok" and data["status"] == "ok" and data["measured_at"]
     path = tmp_path / "work.json"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -175,9 +186,9 @@ def test_run_writes_a_0600_file_atomically(tmp_path: Path) -> None:
 def test_logged_out_keeps_the_last_good_figures_and_backs_off(
     tmp_path: Path, fake_browser: dict
 ) -> None:
-    _status, good = cb.run_account("work", tmp_path, force=False, dry_run=False)
+    _status, good, _error = cb.run_account("work", tmp_path, force=False, dry_run=False)
     fake_browser["page"] = {"state": "logged_out"}
-    status, data = cb.run_account("work", tmp_path, force=False, dry_run=False)
+    status, data, _error = cb.run_account("work", tmp_path, force=False, dry_run=False)
     assert status == "logged_out" and data["status"] == "logged_out"
     assert data["measured_at"] == good["measured_at"] and data["promo"] == good["promo"]
     # Within the back-off the next run does not touch the browser.
@@ -206,8 +217,18 @@ def test_main_exit_codes(tmp_path: Path, fake_browser: dict, capsys) -> None:
     assert cb.main(["-a", "work", "-o", str(tmp_path)]) == 0
     assert "✅ work: promo $498.03 of $500.00" in capsys.readouterr().out
     fake_browser["page"] = {"state": "logged_out"}
-    assert cb.main(["-a", "work", "-o", str(tmp_path), "-f"]) == 2
-    assert "❌ work: logged_out — agent: -L console" in capsys.readouterr().out
+    assert cb.main(["-a", "work", "-o", str(tmp_path), "-f"]) == 0
+    assert "⏸  work: logged_out — agent: -L console" in capsys.readouterr().out
+    # -q (the scheduled run) still prints a reported line
+    assert cb.main(["-a", "work", "-o", str(tmp_path), "-f", "-q"]) == 0
+    assert "⏸  work: logged_out" in capsys.readouterr().out
+    fake_browser["rc"] = 75
+    assert cb.main(["-a", "work", "-o", str(tmp_path), "-f"]) == 0
+    assert "⏸  work: busy" in capsys.readouterr().out
+    for rc, status in ((1, "page_error"), (124, "timeout")):
+        fake_browser["rc"] = rc
+        assert cb.main(["-a", "work", "-o", str(tmp_path), "-f"]) == 1
+        assert f"❌ work: {status}" in capsys.readouterr().out
 
 
 def _page_answer(page: dict[str, Any]) -> str:
@@ -242,10 +263,10 @@ def test_wrong_account_log_line_names_the_expected_account(
     tmp_path: Path, fake_browser: dict, capsys
 ) -> None:
     fake_browser["page"] = dict(PAGE, email="someone@example.org")
-    assert cb.main(["-a", "work", "-o", str(tmp_path), "-f"]) == 2
+    assert cb.main(["-a", "work", "-o", str(tmp_path), "-f"]) == 0
     out = capsys.readouterr().out
     want = cb.CONSOLE_ACCOUNTS["console"]
-    assert f"❌ work: wrong_account — agent: -L console (expected {want})" in out
+    assert f"⏸  work: wrong_account — agent: -L console (expected {want})" in out
     assert json.loads((tmp_path / "work.json").read_text())["error"] == (
         "agent: -L console"
     )
@@ -336,7 +357,7 @@ def test_l_routes_the_console_accounts_to_their_mailbox(
 def test_cloud_credit_is_found_by_its_expiry_not_its_key(
     tmp_path: Path, fake_browser: dict
 ) -> None:
-    status, data = cb.run_account("work", tmp_path, force=False, dry_run=False)
+    status, data, _error = cb.run_account("work", tmp_path, force=False, dry_run=False)
     cloud = data["cloud_credit"]
     assert status == "ok" and "cloud_error" not in data
     assert cloud["granted_usd"] == 250 and cloud["remaining_usd"] == 118.3966
@@ -362,7 +383,7 @@ def test_an_expired_credit_is_none(tmp_path: Path, fake_browser: dict) -> None:
 def test_a_failed_cloud_read_keeps_the_last_good_credit(
     tmp_path: Path, fake_browser: dict
 ) -> None:
-    _s, good = cb.run_account("work", tmp_path, force=False, dry_run=False)
+    _s, good, _e = cb.run_account("work", tmp_path, force=False, dry_run=False)
     for bad in (
         {"state": "logged_out"},
         dict(CLOUD, email="someone@example.org"),
@@ -370,7 +391,9 @@ def test_a_failed_cloud_read_keeps_the_last_good_credit(
         dict(CLOUD, meters=[]),  # active credit, no meter ending with it
     ):
         fake_browser["cloud"] = bad
-        status, data = cb.run_account("work", tmp_path, force=True, dry_run=True)
+        status, data, _error = cb.run_account(
+            "work", tmp_path, force=True, dry_run=True
+        )
         assert status == "ok" and data["cloud_error"]
         assert data["cloud_credit"] == good["cloud_credit"]
         assert data["promo"] == good["promo"]  # the Console reading is untouched
@@ -383,7 +406,8 @@ def test_a_failed_cloud_read_keeps_the_last_good_credit(
 
 @pytest.mark.parametrize(
     ("live", "status", "calls"),
-    [("unknown", "busy", []), ("down", "browser_down", [("up",), ("down",)])],
+    # a down one is started; it never answered, so it is not stopped (tp#3307)
+    [("unknown", "busy", []), ("down", "browser_down", [("up",)])],
 )
 def test_an_unresponsive_instance_is_neither_started_nor_stopped(
     monkeypatch: pytest.MonkeyPatch, live: str, status: str, calls: list
@@ -405,3 +429,116 @@ def test_an_unresponsive_instance_is_neither_started_nor_stopped(
     got, why, data = cb.read_account("private")
     assert (got, data) == (status, None) and why
     assert ran == calls
+
+
+def _recorder(ran: list, rc: int):
+    """A `_browser` stand-in: records its args, answers `rc`."""
+
+    def browser(*args: str, **_k: Any) -> int:
+        ran.append(args)
+        return rc
+
+    return browser
+
+
+def test_eval_fresh_exit_76_reads_busy(tmp_path: Path, fake_browser: dict) -> None:
+    fake_browser["rc"] = 76
+    status, data, _e = cb.run_account("work", tmp_path, force=True, dry_run=True)
+    assert status == data["status"] == "busy" and "76" in data["error"]
+
+
+def test_a_page_error_names_eval_freshs_reason(
+    tmp_path: Path, fake_browser: dict, capsys
+) -> None:
+    """tp#3307: the last stderr line, printable only; clipped in the file to
+    ccc's card line, whole in the log line."""
+    reason = "eval-fresh: the tab crashed while loading platform.claude.com"
+    fake_browser["rc"] = 1
+    fake_browser["stderr"] = f"some progress\n\x1b{reason}\x07\n\n"
+    assert cb.main(["-a", "work", "-o", str(tmp_path)]) == 1
+    assert f"❌ work: page_error — {reason}" in capsys.readouterr().out
+    error = json.loads((tmp_path / "work.json").read_text())["error"]
+    assert len(error) == cb.CARD_LINE_MAX and error == reason[:33] + "…"
+    fake_browser["stderr"] = ""
+    status, data, _e = cb.run_account("work", tmp_path, force=True, dry_run=True)
+    assert (status, data["error"]) == ("page_error", "browser.py eval-fresh exit 1")
+
+
+def test_a_down_shared_browser_reads_browser_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ran: list = []
+    monkeypatch.setattr(cb, "browser_liveness", lambda: "down")
+    monkeypatch.setattr(cb, "_browser", _recorder(ran, 0))
+    monkeypatch.setattr(cb, "run_browser", lambda *_a, **_k: pytest.fail("read"))
+    assert cb.read_account("work") == (
+        "browser_down",
+        "the shared browser is down",
+        None,
+    )
+    assert not ran  # the shared browser is never started nor stopped
+
+
+@pytest.mark.parametrize(
+    ("scheduled", "why"),
+    [("1", "not started from launchd (tp#1663)"), (None, "browser.py up refused")],
+)
+def test_a_refused_private_start_costs_no_wait_and_stops_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+    scheduled: str | None,
+    why: str,
+) -> None:
+    """tp#3307: `up` exit 75 (launchd refusal or busy) → browser_down at once,
+    no 60 s wait, no `down` of an instance this run did not start, exit 0."""
+    ran: list = []
+
+    def browser(*args: str, **_k: Any) -> int:
+        ran.append(args)
+        return 75 if args[:1] == ("up",) else 0
+
+    if scheduled is None:
+        monkeypatch.delenv(cb.SCHEDULED_ENV, raising=False)
+    else:
+        monkeypatch.setenv(cb.SCHEDULED_ENV, scheduled)
+    monkeypatch.setattr(cb, "browser_liveness", lambda: "down")
+    monkeypatch.setattr(cb, "_browser", browser)
+    monkeypatch.setattr(cb, "instance_users", lambda: None)
+    monkeypatch.setattr(cb.time, "sleep", lambda _s: pytest.fail("waited"))
+    monkeypatch.setattr(cb, "run_browser", lambda *_a, **_k: pytest.fail("read"))
+    assert cb.main(["-a", "private", "-o", str(tmp_path)]) == 0
+    assert ran == [("up",)]
+    assert f"⏸  private: browser_down — {why}" in capsys.readouterr().out
+    data = json.loads((tmp_path / "private.json").read_text())
+    assert data["status"] == "browser_down" and data["error"].startswith(why)
+    assert len(data["error"]) <= cb.CARD_LINE_MAX
+
+
+def test_a_start_that_never_answers_is_not_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`up` ran but the instance never answered: this run did not start it,
+    so no `down` (tp#3307)."""
+    ran: list = []
+    monkeypatch.setattr(cb, "browser_liveness", lambda: "down")
+    monkeypatch.setattr(cb, "_browser", _recorder(ran, 1))
+    monkeypatch.setattr(cb, "instance_users", lambda: None)
+    monkeypatch.setattr(cb, "UP_WAIT_S", 0.0)
+    monkeypatch.setattr(cb, "run_browser", lambda *_a, **_k: pytest.fail("read"))
+    got = cb.read_account("private")
+    assert got == ("browser_down", "the browser instance did not start", None)
+    assert ran == [("up",)]
+
+
+def test_an_instance_this_run_started_is_stopped_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ran: list = []
+    lives = iter(["down", "headless"])
+    monkeypatch.setattr(cb, "browser_liveness", lambda: next(lives))
+    monkeypatch.setattr(cb, "_browser", _recorder(ran, 0))
+    monkeypatch.setattr(cb, "instance_users", lambda: None)
+    monkeypatch.setattr(cb, "_eval", lambda *_a: _Run(1, "", "boom"))
+    assert cb.read_account("private") == ("page_error", "boom", None)
+    assert ran == [("up",), ("down",)]

@@ -30,8 +30,19 @@ browser every 4 hours for a dead session. An agent renews it by magic link
 with ``./agent-login.py -L console`` / ``-L console-private``; the file's
 ``error`` says so as ``agent: -L <site>`` (short enough for ccc's card line).
 
-Exit: 0 every account read, 2 some account logged out / wrong account,
-1 any other failure (browser, page, file).
+A reading that could not tell, or that needs a renewal, is reported (a ``⏸``
+line, its typed status in the file) and does not fail the run (tp#3307):
+``browser_down`` covers the shared browser being down and a private instance
+whose ``browser.py up`` exited 75 (``not started from launchd (tp#1663)`` from a
+launchd job; no 60 s wait, nothing stopped); ``busy`` covers a guided login
+(exit 75) and a browser that does not answer CDP (exit 76). A ``page_error``
+names the last stderr line ``eval-fresh`` gave (clipped in the file, whole in
+the log line). The private instance is stopped again only when this run
+started it.
+
+Exit: 0 every account ``ok``, ``skipped``, ``logged_out``, ``wrong_account``,
+``busy`` or ``browser_down``; 1 a ``page_error``, a ``timeout`` or a file
+error. (Exit 2 is retired.)
 """
 
 from __future__ import annotations
@@ -54,6 +65,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agent_login_claude import CONSOLE_ACCOUNTS, SITE_INSTANCE, instance_users  # noqa: E402
 from agent_login_jobs import (  # noqa: E402
     BUSY_RC,
+    SCHEDULED_ENV,
+    UNRESPONSIVE_RC,
     _browser,
     browser_liveness,
     browser_timeout,
@@ -83,6 +96,8 @@ UP_WAIT_S = 60.0
 # `browser.py down` of a busy Mac can outlast agent-login's 60 s budget (2026-10-29).
 DOWN_S = 240.0
 LOGGED_OUT = frozenset({"logged_out", "wrong_account"})
+# Reported, never a failed run (tp#3307 D2): exit 0 with a ⏸ line.
+NOT_FAILING = frozenset({"ok", "skipped", "busy", "browser_down", *LOGGED_OUT})
 # ccc shows a failed reading's `error` as one card line, clipped at this width.
 CARD_LINE_MAX = 34
 
@@ -436,27 +451,40 @@ def merge(
     return data
 
 
+def _refused_why() -> str:
+    """The `error` of a private start that `browser.py up` refused (exit 75):
+    from a launchd job the launch-context refusal (tp#1663), else busy."""
+    if os.environ.get(SCHEDULED_ENV):
+        return "not started from launchd (tp#1663)"
+    return "browser.py up refused (exit 75)"
+
+
 @contextlib.contextmanager
-def instance(inst: str) -> Iterator[str]:
+def instance(inst: str) -> Iterator[tuple[str, str]]:
     """Point browser.py at instance `inst` ('' = the shared one). A named
-    instance that is CONFIRMED down is started for the run and ALWAYS stopped
-    again afterwards (even when its start was slow), unless a client uses it
-    then. Yields "up", "down" or "unknown" (CDP did not answer: busy — never
-    started, never stopped, tp#3206)."""
+    instance that is CONFIRMED down is started for the run. Yields
+    ``(live, why)``: live is "up", "down" or "unknown" (CDP did not answer:
+    busy — never started, never stopped, tp#3206); `why` names a refused
+    start (``up`` exit 75: no wait, tp#3307), else "". The instance is stopped
+    again afterwards only when it answered after THIS run's ``up`` (even a
+    slow start), unless a client uses it then."""
     old = os.environ.get("CLAUDE_BROWSER_INSTANCE")
     os.environ["CLAUDE_BROWSER_INSTANCE"] = inst
     started = False
     try:
-        live = browser_liveness()
+        live, why = browser_liveness(), ""
         if inst and live == "down":
-            started = True
-            _browser("up", quiet=True, timeout_s=browser_timeout("up"))
-            deadline = time.monotonic() + UP_WAIT_S
-            live = browser_liveness()
-            while live == "down" and time.monotonic() < deadline:
-                time.sleep(1.0)
+            rc = _browser("up", quiet=True, timeout_s=browser_timeout("up"))
+            if rc == BUSY_RC:  # refused (launchd context) or busy: nothing started
+                why = _refused_why()
+            else:
+                deadline = time.monotonic() + UP_WAIT_S
                 live = browser_liveness()
-        yield live if live in ("down", "unknown") else "up"
+                while live == "down" and time.monotonic() < deadline:
+                    time.sleep(1.0)
+                    live = browser_liveness()
+                started = live not in ("down", "unknown")
+        yield (live if live in ("down", "unknown") else "up"), why
     finally:
         if started:
             users = instance_users()
@@ -492,23 +520,47 @@ def read_account(label: str) -> tuple[str, str, dict[str, Any] | None]:
     run): ``cloud_credit`` (dict or None) or, when that read failed, only
     ``cloud_error`` — the Console figures are good either way."""
     site = ACCOUNTS[label]
-    with instance(SITE_INSTANCE.get(site, "")) as live:
+    inst = SITE_INSTANCE.get(site, "")
+    with instance(inst) as (live, why):
         if live == "unknown":  # busy, not down: a later run reads it
             return "busy", "the browser did not answer CDP (busy) — not read", None
         if live != "up":
-            return "browser_down", "the browser instance did not start", None
+            started = "the browser instance did not start"
+            down = why or (started if inst else "the shared browser is down")
+            return "browser_down", down, None
         run = _eval(PAGE_URL, PAGE_JS)
         cloud = _eval(CLOUD_URL, CLOUD_JS) if run.rc == 0 else None
-    if run.rc == BUSY_RC:
-        return "busy", "a guided login holds the browser", None
+    if run.rc in (BUSY_RC, UNRESPONSIVE_RC):
+        busy = {
+            BUSY_RC: "a guided login holds the browser",
+            UNRESPONSIVE_RC: "the browser did not answer CDP (exit 76)",
+        }
+        return "busy", busy[run.rc], None
     if run.killed or run.rc in (124, 125):
         return "timeout", f"no answer within {EVAL_S} s", None
     if run.rc != 0:
-        return "page_error", f"browser.py eval-fresh exit {run.rc}", None
+        reason = _last_line(run.stderr)
+        return "page_error", reason or f"browser.py eval-fresh exit {run.rc}", None
     status, error, figures = interpret(site, run.stdout)
     if figures is not None and cloud is not None:
         figures.update(interpret_cloud(site, cloud))
     return status, error, figures
+
+
+def _last_line(text: str) -> str:
+    """The last non-blank line of `text`, printable characters only."""
+    for line in reversed(text.splitlines()):
+        clean = "".join(ch for ch in line if ch.isprintable()).strip()
+        if clean:
+            return clean
+    return ""
+
+
+def _clip(text: str) -> str:
+    """`text` cut to ccc's card line (CARD_LINE_MAX), an ellipsis marking a cut."""
+    if len(text) <= CARD_LINE_MAX:
+        return text
+    return text[: CARD_LINE_MAX - 1] + "…"
 
 
 def interpret(site: str, stdout: str) -> tuple[str, str, dict[str, Any] | None]:
@@ -538,14 +590,16 @@ def interpret(site: str, stdout: str) -> tuple[str, str, dict[str, Any] | None]:
 
 def run_account(
     label: str, out_dir: Path, *, force: bool, dry_run: bool
-) -> tuple[str, dict]:
-    """Read one account and write its file; (status, file content)."""
+) -> tuple[str, dict, str]:
+    """Read one account and write its file; (status, file content, the whole
+    `error` for the log line — the file's is clipped to CARD_LINE_MAX for a
+    `page_error`)."""
     path = out_dir / f"{label}.json"
     previous = read_previous(path)
     now = _now()
     last = int(previous.get("checked_at") or 0)
     if not force and previous.get("status") in LOGGED_OUT and now - last < BACKOFF_S:
-        return "skipped", previous
+        return "skipped", previous, ""
     status, error, figures = read_account(label)
     now = _now()
     if figures is not None:
@@ -564,13 +618,18 @@ def run_account(
         if "cloud_credit" not in figures:  # its read failed: the last good one stays
             data["cloud_credit"] = previous.get("cloud_credit")
     else:
-        data = merge(previous, label, status, error, now)
+        stored = _clip(error) if status == "page_error" else error
+        data = merge(previous, label, status, stored, now)
     if not dry_run:
         write_atomic(path, data)
-    return status, data
+    return status, data, error
 
 
-def _summary(label: str, status: str, data: dict[str, Any]) -> str:
+def _summary(label: str, status: str, data: dict[str, Any], error: str = "") -> str:
+    """The run's line for one account: ✅ read, ⏸ reported (not a failure),
+    ❌ failed. `error`: the whole reason when the file's is clipped."""
+    mark = "⏸ " if status in NOT_FAILING else "❌"
+    why = error or data.get("error")
     if status == "skipped":
         ago = (_now() - int(data.get("checked_at") or 0)) // 60
         return (
@@ -579,9 +638,9 @@ def _summary(label: str, status: str, data: dict[str, Any]) -> str:
         )
     if status == "wrong_account":
         want = CONSOLE_ACCOUNTS[ACCOUNTS[label]]
-        return f"❌ {label}: {status} — {data.get('error')} (expected {want})"
+        return f"{mark} {label}: {status} — {why} (expected {want})"
     if status != "ok":
-        return f"❌ {label}: {status} — {data.get('error')}"
+        return f"{mark} {label}: {status} — {why}"
     promo = ", ".join(
         f"${p['remaining_usd']:.2f} of ${p['granted_usd']:.2f} until {str(p['expires_at'])[:10]}"
         for p in data.get("promo") or []
@@ -641,7 +700,7 @@ def main(argv: list[str] | None = None) -> int:
     rc = 0
     for label in args.account or sorted(ACCOUNTS):
         try:
-            status, data = run_account(
+            status, data, error = run_account(
                 label, args.out_dir.expanduser(), force=args.force, dry_run=args.dry_run
             )
         except OSError as exc:
@@ -649,12 +708,10 @@ def main(argv: list[str] | None = None) -> int:
             rc = max(rc, 1)
             continue
         if not args.quiet or status not in ("ok", "skipped"):
-            print(_summary(label, status, data))
+            print(_summary(label, status, data, error))
         if args.json:
             print(json.dumps(data, indent=1, sort_keys=True))
-        if status in LOGGED_OUT:
-            rc = 2 if rc == 0 else rc
-        elif status not in ("ok", "skipped"):
+        if status not in NOT_FAILING:
             rc = 1
     return rc
 

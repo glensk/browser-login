@@ -595,6 +595,9 @@ class BrowserRun:
     # False: the child could not even be started (the exec failed) — rc is
     # None, nothing ran, so nothing can have been sent (WS3: a trial refund)
     started: bool = True
+    # stderr of a finished `capture=True` run ("" otherwise): the reason a
+    # failing command gave, e.g. for console-balance's `page_error` (tp#3307)
+    stderr: str = ""
 
 
 def run_browser(
@@ -607,7 +610,7 @@ def run_browser(
     """Run bin/browser.py with `args`, killed after `timeout_s` (None = never:
     only for a guided login, which waits for Albert).
 
-    `capture` collects stdout (stderr too, not returned); `quiet` discards
+    `capture` collects stdout and stderr (`.stderr`); `quiet` discards
     both; neither = they go to our terminal. On a timeout ``subprocess.run``
     SIGKILLs browser.py only — its `security` children run in their own
     session and are left alone (tp#504). A killed run cannot close the tab it
@@ -657,7 +660,10 @@ def run_browser(
             reap_owned_tabs()
         return killed
     stdout = res.stdout if capture and isinstance(res.stdout, str) else ""
-    return BrowserRun(res.returncode, False, stdout, time.monotonic() - t0)
+    stderr = res.stderr if capture and isinstance(res.stderr, str) else ""
+    return BrowserRun(
+        res.returncode, False, stdout, time.monotonic() - t0, stderr=stderr
+    )
 
 
 def read_result(path: Path) -> dict | None:

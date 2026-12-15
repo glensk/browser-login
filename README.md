@@ -1659,11 +1659,25 @@ stopped again. Each account's result is written atomically (0600) to
 the schema ccc reads as `balance_json:<path>`. A failed run keeps the last good
 figures and their `measured_at` and sets a typed `status` (`logged_out`,
 `wrong_account`, `browser_down`, `busy`, `timeout`, `page_error`; a browser that
-does not answer CDP reads `busy`, not `browser_down`, and is neither started nor
-stopped); a logged-out
+does not answer CDP, or an `eval-fresh` exit 76, reads `busy`, not `browser_down`,
+and is neither started nor stopped); a logged-out
 account is not retried for 6 h (`-f` retries now), so the 4-hourly run does not
-start the private browser for a dead session. Exit 0 all read,
-2 logged out / wrong account, 1 other failure.
+start the private browser for a dead session.
+
+**Statuses and exit codes (tp#3307).** A reading that could not tell, or that
+needs a renewal, is reported — a `⏸` line, its typed status in the file — and
+does not fail the run: exit 0 for `ok`, `skipped`, `logged_out`, `wrong_account`,
+`busy` and `browser_down`; exit 1 for `page_error`, `timeout` or a file error
+(the `❌` lines). Exit 2 is retired; ccc reads the file's `status`, not the exit
+code. `browser_down` says why: `the shared browser is down` (work; the shared
+browser is never started by this job), or, for private, `not started from launchd
+(tp#1663)` when `browser.py up` exits 75 (from a terminal: `browser.py up refused
+(exit 75)`) — then there is no 60 s wait and nothing is stopped. The private
+instance may be cold-started from the launchd job (`LAUNCHD_START_INSTANCES`,
+tp#3307 B1); it is stopped again only when it answered after this run's `up`, so
+a run never stops a browser it did not start. A `page_error` names the last
+stderr line `eval-fresh` gave: clipped to ccc's 34-character card line in the
+file, whole in the log line.
 
 **Logging in.** A `logged_out` or `wrong_account` reading carries the hint
 `agent: -L console` (work) or `agent: -L console-private` (private) as its `error`
