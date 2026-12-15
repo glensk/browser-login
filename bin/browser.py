@@ -2431,11 +2431,26 @@ def _app_bundle(binary: str) -> Path | None:
 # gateway fails with ERR_ADDRESS_UNREACHABLE. So a launchd context never
 # cold-starts the shared browser (`up` exits BUSY_RC and leaves the start to the
 # next interactive caller), and a terminal `up` relaunches a browser that a
-# launchd job started. The responsible PID comes from libSystem's
+# launchd job started. Exception (tp#3307, Albert 2026-12-12): the instances in
+# `LAUNCHD_START_INSTANCES` (only `private`) visit public hosts only
+# (claude.ai, platform.claude.com), so a launchd context may cold-start them,
+# a terminal `up` reuses such a launchd-rooted browser instead of relaunching
+# it (it would cut off a scheduled read), and doctor's launch-context row
+# reads ok. `switch` keeps refusing a launchd context for every instance; the
+# default browser, `admin` and `alt` (LAN and dom42 hosts) keep the refusal.
+# The responsible PID comes from libSystem's
 # `responsibility_get_pid_responsible_for_pid` — never `launchctl procinfo`,
 # which needs root and prints the process environment (tokens) besides.
 
 SCHEDULED_ENV = "AGENT_LOGIN_SCHEDULED"
+# Instances a launchd context may cold-start (tp#3307): public hosts only, so
+# the missing Local Network grant costs nothing. Never add a LAN instance.
+LAUNCHD_START_INSTANCES = frozenset({"private"})
+
+
+def _launchd_start_allowed() -> bool:
+    """True when THIS instance may be cold-started from a launchd context."""
+    return INSTANCE in LAUNCHD_START_INSTANCES
 
 
 def _responsible_pid(pid: int) -> int | None:
@@ -5189,7 +5204,9 @@ def cmd_up(port: int, headless: bool = True) -> int:  # pylint: disable=unused-a
     never cold-starts the browser — BUSY_RC, the next interactive caller starts
     it. An interactive `up` that finds a running browser started by launchd
     (`_browser_launchd_rooted`) relaunches it from here
-    (`_relaunch_from_terminal`), so it inherits the terminal's grant.
+    (`_relaunch_from_terminal`), so it inherits the terminal's grant. An
+    instance in `LAUNCHD_START_INSTANCES` (only `private`, tp#3307) needs no
+    LAN: launchd may cold-start it and a terminal `up` reuses it as it is.
     """
     want = _desired_mode()
     _desired_mode_write()
@@ -5200,7 +5217,7 @@ def cmd_up(port: int, headless: bool = True) -> int:  # pylint: disable=unused-a
         print(_unresponsive_line(port), file=sys.stderr)
         return UNRESPONSIVE_RC
     reason = _launch_context()
-    if reason is not None:
+    if reason is not None and not _launchd_start_allowed():
         return _launchd_refusal(reason)
     gate = _gate_acquire(fcntl.LOCK_SH, REGISTRY_UP_WAIT_S)
     if gate is None:
@@ -5229,14 +5246,15 @@ def _up_running(port: int, running: str, want: str) -> int:
         return _revert_headed(port, "`up`")
     healed = _heal_running_record(port, running)
     rooted = _browser_launchd_rooted(port)
-    if rooted is not None and _launch_context() is None:
+    lan_free = _launchd_start_allowed()  # needs no LAN: keep it (tp#3307)
+    if rooted is not None and not lan_free and _launch_context() is None:
         return _relaunch_from_terminal(port, rooted)
     print(
         f"✓ Shared browser already up, {running.upper()} "
         f"(CDP http://127.0.0.1:{port})."
         + (" (lifecycle record refreshed)" if healed else "")
     )
-    if rooted is not None:
+    if rooted is not None and not lan_free:
         print(
             f"⚠ it has no Local Network access ({rooted}); a terminal "
             "`browser.py up` relaunches it (tp#1663).",
@@ -8416,6 +8434,14 @@ def _doctor_lan(log: list[str], page: Any) -> None:
     if url is None:
         _doctor_add(log, "ok", "LAN probe", f"disabled ({LAN_PROBE_ENV}=off)")
         return
+    if _launchd_start_allowed():
+        _doctor_add(
+            log,
+            "ok",
+            "LAN probe",
+            f"skipped: the {INSTANCE} instance needs no LAN (tp#3307)",
+        )
+        return
     origin = _url_origin(url) or "?"
     if not _lan_host_reachable(url):
         _doctor_add(
@@ -8454,7 +8480,8 @@ def _doctor_lan(log: list[str], page: Any) -> None:
 
 
 def _doctor_launch_context(log: list[str], port: int) -> None:
-    """✅ the browser inherits a terminal's Local Network grant, ❌ launchd-rooted."""
+    """✅ the browser inherits a terminal's Local Network grant, ❌ launchd-rooted
+    (✅ with the reason for an instance in `LAUNCHD_START_INSTANCES`)."""
     rooted = _browser_launchd_rooted(port)
     if rooted is None:
         _doctor_add(
@@ -8462,6 +8489,15 @@ def _doctor_launch_context(log: list[str], port: int) -> None:
             "ok",
             "launch context",
             "not started by launchd (Local Network grant of its launcher)",
+        )
+        return
+    if _launchd_start_allowed():
+        _doctor_add(
+            log,
+            "ok",
+            "launch context",
+            f"{rooted} — fine: the {INSTANCE} instance visits public hosts "
+            "only, launchd may start it (tp#3307)",
         )
         return
     _doctor_add(

@@ -341,3 +341,90 @@ def test_doctor_launch_context_flags_a_launchd_rooted_browser(monkeypatch, capsy
     browser._doctor_launch_context(log, PORT)
     assert log == ["fail"]
     assert "❌ launch context" in capsys.readouterr().out
+
+
+# --- launchd may start the private instance (tp#3307) ----------------------------
+
+
+def test_only_private_may_start_from_launchd():
+    assert browser.LAUNCHD_START_INSTANCES == frozenset({"private"})
+
+
+def _journaled(monkeypatch) -> list[str]:
+    events: list[str] = []
+    monkeypatch.setattr(browser, "_journal", lambda event, **kw: events.append(event))
+    return events
+
+
+def test_launchd_up_cold_starts_the_private_instance(cache, monkeypatch):
+    monkeypatch.setenv(browser.SCHEDULED_ENV, "1")
+    monkeypatch.setattr(browser, "INSTANCE", "private")
+    monkeypatch.setattr(browser, "_browser_mode", lambda port: None)
+    monkeypatch.setattr(browser, "_cdp_liveness", lambda port: "down")
+    monkeypatch.setattr(browser, "_gate_acquire", lambda kind, wait: 7)
+    monkeypatch.setattr(browser, "_gate_release", lambda fd: None)
+    events = _journaled(monkeypatch)
+    launched: list[bool] = []
+
+    def launch(port, headless):
+        launched.append(headless)
+        return 0
+
+    monkeypatch.setattr(browser, "_launch_and_record", launch)
+    assert browser.cmd_up(PORT) == 0
+    assert launched == [True]
+    assert "launchd_refused" not in events
+
+
+@pytest.mark.parametrize("instance", ["", "admin", "alt"])
+def test_launchd_up_still_refuses_lan_instances(cache, monkeypatch, capsys, instance):
+    monkeypatch.setenv(browser.SCHEDULED_ENV, "1")
+    monkeypatch.setattr(browser, "INSTANCE", instance)
+    monkeypatch.setattr(browser, "_browser_mode", lambda port: None)
+    monkeypatch.setattr(browser, "_cdp_liveness", lambda port: "down")
+    events = _journaled(monkeypatch)
+    _no_launch(monkeypatch)
+    assert browser.cmd_up(PORT) == browser.BUSY_RC
+    assert events == ["launchd_refused"]
+    assert "launchd context" in capsys.readouterr().err
+
+
+def test_launchd_switch_still_refuses_the_private_instance(cache, monkeypatch):
+    monkeypatch.setenv(browser.SCHEDULED_ENV, "1")
+    monkeypatch.setattr(browser, "INSTANCE", "private")
+    monkeypatch.setattr(browser, "_maint_blocks", lambda force: None)
+    monkeypatch.setattr(
+        browser, "_browser_mode", lambda port: pytest.fail("nothing touched")
+    )
+    assert browser.cmd_switch(PORT, "headless", revert=True) == browser.BUSY_RC
+
+
+def test_terminal_up_keeps_a_launchd_rooted_private_browser(cache, monkeypatch, capsys):
+    monkeypatch.setattr(browser, "INSTANCE", "private")
+    _up_running(monkeypatch, rooted="pid 5 is its own", context=None)
+    monkeypatch.setattr(browser, "_revert_tx", lambda *a, **k: pytest.fail("no"))
+    assert browser.cmd_up(PORT) == 0
+    captured = capsys.readouterr()
+    assert "already up" in captured.out
+    assert "no Local Network access" not in captured.err
+
+
+def test_doctor_launch_context_ok_for_a_launchd_rooted_private_browser(
+    monkeypatch, capsys
+):
+    monkeypatch.setattr(browser, "INSTANCE", "private")
+    monkeypatch.setattr(browser, "_browser_launchd_rooted", lambda port: "own")
+    log: list[str] = []
+    browser._doctor_launch_context(log, PORT)
+    assert log == ["ok"]
+    out = capsys.readouterr().out
+    assert "✅ launch context" in out and "private" in out and "tp#3307" in out
+
+
+def test_lan_probe_skipped_for_the_private_instance(monkeypatch):
+    _lan(monkeypatch)
+    monkeypatch.setattr(browser, "INSTANCE", "private")
+    log: list[str] = []
+    page = _Page(_Resp(200))
+    browser._doctor_lan(log, page)
+    assert log == ["ok"] and not page.urls

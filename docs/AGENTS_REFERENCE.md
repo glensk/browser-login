@@ -580,6 +580,12 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   (own profile `~/.cache/claude-browser-private`, CDP 9223, own coordination
   files) — for Albert's private claude.ai account, since one profile holds one
   claude.ai session. Known instances: `INSTANCE_PORTS` in `bin/browser.py`.
+  A launchd context may cold-start only the instances in
+  `LAUNCHD_START_INSTANCES` (just `private`: public hosts only, so the missing
+  Local Network grant costs nothing, tp#3307); `up` refuses it (exit 75,
+  tp#1663) for every other instance, `switch` for all. A terminal `up` reuses
+  a launchd-started private browser instead of relaunching it. Never add a
+  LAN instance to that set.
   WS5 role instances `admin` (CDP 9224) and `alt` (9225) hold the accounts of a
   site that must not share a cookie jar with its default account (a broker
   item's `instance`; README "Accounts that share a site"). **Invariant**: one
