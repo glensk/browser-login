@@ -76,11 +76,6 @@ TAB_REAPER_INTERVAL_S = 2 * 3600
 CONSOLE_BALANCE_LABEL = "com.albert.console-balance"
 CONSOLE_BALANCE_INTERVAL_S = 4 * 3600  # tp#1963: was hourly
 CONSOLE_BALANCE_PY = Path(__file__).resolve().parent / "console-balance.py"
-# tp#3152 B71: home-manager (infra/nix-config modules/home/launchd/singleton.nix)
-# installs these jobs as its own read-only plists on the primary Mac, so -I and -U
-# never write, boot out or remove them (a second writer of the label would undo
-# the other); `agent_plists()` keeps rendering them as the reference (-P).
-HM_OWNED: frozenset[str] = frozenset({CONSOLE_BALANCE_LABEL})
 # tp#1468: the Access team-cookie sweep (`browser.py sweep-access -A -q -S`) of
 # every running shared-browser instance: drops a Cloudflare Access team-domain
 # cookie within a minute, whichever client navigated there. `-S`: a busy pass
@@ -98,6 +93,26 @@ ACCESS_SWEEP_LOG = Path.home() / "Library" / "Logs" / f"{ACCESS_SWEEP_LABEL}.log
 # exemption from "`-L` is agent-invoked only"; agent_login_keepalive.py).
 SAFARI_KEEPALIVE_LABEL = "com.albert.agent-login-safari-keepalive"
 SAFARI_KEEPALIVE_INTERVAL_S = 1800
+# bin/focus_watch.py's own LaunchAgent (its `AGENT_LABEL`; installed by its -I).
+FOCUS_WATCH_LABEL = "com.albert.focus-watch"
+# home-manager (infra/nix-config modules/home/launchd/) installs these jobs as its
+# own read-only plists, so -I and -U never write, boot out or remove them (a second
+# writer of the label would undo the other); `agent_plists()` keeps rendering them
+# as the reference (-P). tp#3152 B71: the Console balance (singleton.nix, primary
+# Mac only); tp#3152 B69: every other agent-login job and the focus watcher
+# (per-machine.nix).
+HM_OWNED: frozenset[str] = frozenset(
+    {
+        CONSOLE_BALANCE_LABEL,
+        LAUNCH_LABEL,
+        REFRESH_LABEL,
+        SAFARI_KEEPALIVE_LABEL,
+        SNAPSHOT_LABEL,
+        ACCESS_SWEEP_LABEL,
+        TAB_REAPER_LABEL,
+        FOCUS_WATCH_LABEL,
+    }
+)
 # Set in every agent-login LaunchAgent: a scheduled run. `-L` (the Safari
 # login, which drives Albert's real Safari) refuses to run with it; only
 # `-k`'s keep-alive sites are exempt.
@@ -346,7 +361,7 @@ def install_daily() -> int:
     that were loaded before are loaded again — never a partial set. The jobs
     home-manager owns (`HM_OWNED`) are left alone."""
     for label in sorted(HM_OWNED):
-        print(f"⏭ skipped {label}: home-manager owns it (nix-config singleton.nix)")
+        print(f"⏭ skipped {label}: home-manager owns it (infra/nix-config launchd)")
     jobs = managed_plists()
     before = {label: _loaded(label) for label, _t, _w in jobs}
     backups: dict[str, str | None] = {}

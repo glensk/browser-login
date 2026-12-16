@@ -615,6 +615,43 @@ def test_refresh_pass_is_off_while_the_daily_job_is(
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def b71_owned(monkeypatch: pytest.MonkeyPatch) -> None:
+    """tp#3152 B69 hands every agent-login job to home-manager, so -I/-U manage
+    none; the transaction machinery is exercised with the pre-B69 set (only the
+    Console balance home-manager's)."""
+    monkeypatch.setattr(jobs, "HM_OWNED", frozenset({jobs.CONSOLE_BALANCE_LABEL}))
+
+
+def test_home_manager_owns_every_job_since_b69(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """tp#3152 B69: every -P job and the focus watcher are home-manager's, so -I
+    and -U write, boot out and remove nothing; -P still renders every job."""
+    labels = {label for label, _t, _w in jobs.agent_plists()}
+    assert jobs.HM_OWNED == labels | {"com.albert.focus-watch"}
+    assert not jobs.managed_plists()
+    monkeypatch.setattr(jobs, "_plist_path", lambda label: tmp_path / f"{label}.plist")
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*args: str) -> int:
+        calls.append(args)
+        return 0
+
+    monkeypatch.setattr(jobs, "_launchctl", fake)
+    for label in labels:
+        (tmp_path / f"{label}.plist").write_text(f"hm {label}")
+    assert jobs.install_daily() == 0
+    assert jobs.uninstall_daily() == 0
+    assert not calls
+    for label in labels:
+        assert (tmp_path / f"{label}.plist").read_text() == f"hm {label}"
+    out = capsys.readouterr().out
+    for label in jobs.HM_OWNED:
+        assert f"skipped {label}: home-manager owns it" in out
+
+
+@pytest.mark.usefixtures("b71_owned")
 def test_install_rolls_back_every_agent_on_a_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -639,6 +676,7 @@ def test_install_rolls_back_every_agent_on_a_failure(
     assert any(c[0] == "bootstrap" and jobs.SNAPSHOT_LABEL in c[-1] for c in calls[-3:])
 
 
+@pytest.mark.usefixtures("b71_owned")
 def test_install_rolls_back_a_failed_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -717,6 +755,7 @@ def test_every_job_runs_under_log_ts(
     assert doc["ProgramArguments"][:2] == [jobs.job_python(), str(jobs.ACCESS_SWEEP_PY)]
 
 
+@pytest.mark.usefixtures("b71_owned")
 def test_uninstall_removes_the_access_sweep(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -738,6 +777,7 @@ def test_uninstall_removes_the_access_sweep(
     assert not [b for b in booted if b.endswith(tuple(jobs.HM_OWNED))]
 
 
+@pytest.mark.usefixtures("b71_owned")
 def test_install_and_uninstall_leave_the_home_manager_jobs_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -766,6 +806,7 @@ def test_install_and_uninstall_leave_the_home_manager_jobs_alone(
     }
 
 
+@pytest.mark.usefixtures("b71_owned")
 def test_install_rolls_back_when_the_access_sweep_itself_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -6639,13 +6639,15 @@ def build_parser() -> argparse.ArgumentParser:
         f"(`browser.py sweep-access` every {ACCESS_SWEEP_INTERVAL_S} s) and "
         f"{SAFARI_KEEPALIVE_LABEL} (`-k` every {SAFARI_KEEPALIVE_INTERVAL_S // 60} "
         "min) as one transaction (any failure restores the previous set); "
-        f"{CONSOLE_BALANCE_LABEL} belongs to home-manager (nix-config) and is skipped",
+        f"every job home-manager owns ({CONSOLE_BALANCE_LABEL}; since tp#3152 "
+        "B69 all of them: agent_login_jobs.HM_OWNED, infra/nix-config) is skipped",
     )
     ap.add_argument(
         "-U",
         "--uninstall-daily",
         action="store_true",
-        help=f"unload + remove all {len(managed_plists())} LaunchAgents of -I",
+        help="unload + remove the LaunchAgents of -I home-manager does not own "
+        f"({len(managed_plists())} today)",
     )
     ap.add_argument(
         "-P",
