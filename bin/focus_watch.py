@@ -36,8 +36,9 @@ Usage:
   focus_watch.py -t                    self-test (spawns a HEADED throwaway
                                        Chrome, activates TextEdit and back;
                                        logs to a temp file)
-  focus_watch.py -P                    print the LaunchAgent plist
-  focus_watch.py -I | -U               install / uninstall the LaunchAgent
+  focus_watch.py -P                    print the LaunchAgent plist (reference)
+  focus_watch.py -I | -U               refused (exit 2): home-manager owns the
+                                       LaunchAgent (infra/nix-config)
 
 Needs pyobjc (the `focus` dependency group, a default group here). Watch and
 self-test modes run under the repo .venv via pyvenv_bootstrap (created on first use).
@@ -87,6 +88,12 @@ CHROME_BUNDLE_ID = "com.google.chrome.for.testing"
 TEXTEDIT_BUNDLE_ID = "com.apple.TextEdit"
 AGENT_LABEL = "com.albert.focus-watch"
 AGENT_PLIST = Path.home() / "Library" / "LaunchAgents" / f"{AGENT_LABEL}.plist"
+# tp#3152 B69: home-manager (infra/nix-config modules/home/launchd/) installs the
+# LaunchAgent as its own read-only plist (agent_login_jobs.HM_OWNED lists it), so
+# -I and -U refuse (a second writer of the label would undo the other); -P keeps
+# printing the reference plist.
+HM_OWNED = True
+EXIT_HM_OWNED = 2
 DEFAULT_INTERVAL_MS = 200
 # How long the NSScreen display rects (for on_display) are reused.
 DISPLAY_CACHE_S = 2.0
@@ -1777,13 +1784,15 @@ def build_parser() -> argparse.ArgumentParser:
         "-I",
         "--install-agent",
         action="store_true",
-        help=f"write and load the LaunchAgent {AGENT_PLIST} (main checkout only)",
+        help=f"write and load the LaunchAgent {AGENT_PLIST} (main checkout only; "
+        "refused, exit 2, while home-manager owns it)",
     )
     mode.add_argument(
         "-U",
         "--uninstall-agent",
         action="store_true",
-        help="unload and delete the LaunchAgent",
+        help="unload and delete the LaunchAgent (refused, exit 2, while "
+        "home-manager owns it)",
     )
     mode.add_argument(
         "-P",
@@ -1858,6 +1867,13 @@ def main(argv: list[str] | None = None) -> int:
             plistlib.dumps(agent_plist(VENV_PYTHON, log_path, args.max_mb)).decode()
         )
         return 0
+    if (args.install_agent or args.uninstall_agent) and HM_OWNED:
+        safe_print(
+            f"❌ {AGENT_LABEL}: home-manager owns it (infra/nix-config launchd); "
+            "not touched",
+            err=True,
+        )
+        return EXIT_HM_OWNED
     if args.uninstall_agent:
         return uninstall_agent()
     if args.install_agent:

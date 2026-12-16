@@ -678,3 +678,21 @@ def test_unchanged_frontmost_pid_reads_nothing_else(tmp_path):
     assert [(r["app"], r["source"], r["prev_app"]) for r in acts] == [
         ("Finder", "poll", "iTerm2")
     ]
+
+
+def test_install_and_uninstall_refuse_home_manager_owns_the_agent(
+    tmp_path, monkeypatch, capsys
+):
+    """tp#3152 B69: -I/-U exit 2 before any write or launchctl; -P still prints."""
+    plist = tmp_path / "LaunchAgents" / f"{fw.AGENT_LABEL}.plist"
+    monkeypatch.setattr(fw, "AGENT_PLIST", plist)
+    calls = []
+    monkeypatch.setattr(fw, "_launchctl", lambda *a: calls.append(a))
+    monkeypatch.setattr(fw.subprocess, "run", lambda *a, **_k: calls.append(a))
+    log = str(tmp_path / "f.jsonl")
+    for flag in ("-I", "--install-agent", "-U", "--uninstall-agent"):
+        assert fw.main([flag, "-l", log]) == 2
+        assert "home-manager owns it" in capsys.readouterr().err
+    assert not calls and not plist.parent.exists()
+    assert fw.main(["-P", "-l", log]) == 0
+    assert f"<string>{fw.AGENT_LABEL}</string>" in capsys.readouterr().out

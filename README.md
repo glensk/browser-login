@@ -616,7 +616,8 @@ browser.py reap -o -q               # only dead owners' tabs + orphan markers (w
   seven belong to home-manager (infra/nix-config `modules/home/launchd/`:
   `com.albert.console-balance` since tp#3152 B71, below, the other six and
   `com.albert.focus-watch` since B69), so `-I` and `-U` skip every one
-  (`agent_login_jobs.HM_OWNED`).
+  (`agent_login_jobs.HM_OWNED`); `bin/focus_watch.py -I`/`-U` refuse with
+  exit 2 (`-P` still prints its reference plist).
 - **Agents that need a tab for long** (a dashboard they come back to) pin it:
   `open -N -k URL`, `keep <id>` or `keep -o <origin>`. A closed tab costs only
   a reload — the session lives in the profile's cookies.
