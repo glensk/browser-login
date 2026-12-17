@@ -863,10 +863,10 @@ def _sha(path: Path) -> str:
 
 
 def test_vault_touchid_stale_after_an_upgrade(tmp_path: Path) -> None:
-    py = tmp_path / "Cellar/python@3.14/3.14.4/bin/python3.14"
+    py = tmp_path / "uv/python/cpython-3.15.2-macos-aarch64-none/bin/python3.15"
     py.parent.mkdir(parents=True)
     py.write_bytes(b"old")
-    node = tmp_path / "Cellar/node/26.1/bin/node"
+    node = tmp_path / "nix/store/0abc-nodejs-slim-26.14.0/bin/node"
     node.parent.mkdir(parents=True)
     node.write_bytes(b"node")
     swift = tmp_path / "Common.swift"

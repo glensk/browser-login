@@ -1,11 +1,11 @@
-"""After a Homebrew upgrade of python / node: is Albert's login tooling intact?
+"""After an upgrade of python (uv) / node (Nix): is Albert's login tooling intact?
 
 Two read-only checks for `agent-login.py` (WS1b, PLAN_ws1b-durability.md D9).
 Each gives a one-line ❌ with the exact fix, or nothing:
 
 * **vault-touchid** (mydotfiles ``tools/vault-touchid``, the Touch ID helper
   behind ``broker-add.py``) pins the sha256 of python3, node and the bitwarden
-  CLI it may run. After ``brew upgrade`` its pins point at a removed or
+  CLI it may run. After a uv or Nix update its pins point at a removed or
   changed binary, and every vault write fails with "bw status (pinned CLI)
   failed" until ``build.sh`` runs again. The build stamp
   (``~/.local/libexec/vault-touchid.stamp``: a ``# vault-touchid build stamp
@@ -37,14 +37,16 @@ VAULT_TOUCHID_STAMP = Path.home() / ".local" / "libexec" / "vault-touchid.stamp"
 VAULT_TOUCHID_BUILD = (
     Path.home() / "obsidian/42-Git/home/mydotfiles/tools/vault-touchid/build.sh"
 )
-BREW_LINKS = {
-    "python3": Path("/opt/homebrew/bin/python3"),
-    "node": Path("/opt/homebrew/bin/node"),
+# The stable names vault-touchid's build.sh pins through: the uv-managed default
+# python (nix-config modules/home/uv.nix) and the Nix profile's node.
+RUNTIME_LINKS = {
+    "python3": Path.home() / ".local" / "share" / "python3-default" / "bin" / "python3",
+    "node": Path.home() / ".nix-profile" / "bin" / "node",
 }
 # Runtime rows of the stamp, by path shape (the stamp rows carry no label).
 _RUNTIME_SHAPES = {
-    "python3": re.compile(r"/Cellar/python@[^/]+/.*/bin/python3(\.\d+)?$"),
-    "node": re.compile(r"/Cellar/node(@[^/]+)?/[^/]+/bin/node$"),
+    "python3": re.compile(r"/uv/python/cpython-[^/]+/bin/python3(\.\d+)?$"),
+    "node": re.compile(r"/nix/store/[^/]+-nodejs(-slim)?-[^/]+/bin/node$"),
     "bw.js": re.compile(r"/@bitwarden/cli/build/bw\.js$"),
 }
 _ROW = re.compile(r"^([0-9a-f]{64})  (/.+)$")
@@ -136,7 +138,7 @@ def vault_touchid_finding(
 ) -> Finding | None:
     """A stale vault-touchid build, or None: EVERY pinned file of the stamp
     (Swift sources, build.sh, the bundles, python3 / node / bw.js) must still
-    hash to its pin, and the Homebrew links must still name the pinned
+    hash to its pin, and the runtime links must still name the pinned
     runtimes.
 
     No stamp at all = the helper is not installed here: nothing to report."""
@@ -147,7 +149,7 @@ def vault_touchid_finding(
     rows = stamp_rows(text)
     if rows is None:
         return Finding("vault-touchid: unknown build stamp format", "", level="unknown")
-    links = BREW_LINKS if links is None else links
+    links = RUNTIME_LINKS if links is None else links
     stale: list[str] = []
     other = 0
     for digest, path in rows:
@@ -166,7 +168,7 @@ def vault_touchid_finding(
     if not stale:
         return None
     return Finding(
-        f"vault-touchid is stale after a Homebrew upgrade ({', '.join(stale)}); "
+        f"vault-touchid is stale after a runtime upgrade ({', '.join(stale)}); "
         "vault writes (broker-add, Touch ID) fail until it is rebuilt",
         str(build),
     )
