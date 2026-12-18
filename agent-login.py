@@ -3719,6 +3719,20 @@ def recheck_gated(
             _check_role_instance(inst, rows, failed)
 
 
+# Mirror of browser.py's LAUNCHD_START_INSTANCES (tp#3307): the only role
+# instances a scheduled (launchd) run may cold-start.
+LAUNCHD_START_INSTANCES = frozenset({"private"})
+
+
+def _launchd_refuses_start(inst: str) -> bool:
+    """True when `browser.py up` refuses instance `inst` BY DESIGN: a scheduled
+    LaunchAgent run never cold-starts a LAN instance (macOS Local Network
+    privacy, tp#1663) — its sites are "not checked", no failure (tp#3474)."""
+    return bool(os.environ.get(alsafari.SCHEDULED_ENV)) and (
+        inst not in LAUNCHD_START_INSTANCES
+    )
+
+
 def _check_role_instance(
     inst: str,
     rows: list[dict],
@@ -3749,6 +3763,16 @@ def _check_role_instance(
                         "code": "browser_unresponsive",
                         "instance": inst,
                     },
+                )
+        elif not sess.up and _launchd_refuses_start(inst):
+            how = f"the {inst} browser is down and cannot start from launchd"
+            print(f"⏭  {inst} browser: {how} (tp#1663) — its sites not checked")
+            for row in busy:
+                record_check(
+                    row["site"],
+                    None,
+                    how,
+                    {"phase": "precheck", "code": "launchd_no_start", "instance": inst},
                 )
         elif not sess.up:
             how = f"the {inst} browser is down and `browser.py up` did not start it"

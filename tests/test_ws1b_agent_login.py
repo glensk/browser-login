@@ -1679,3 +1679,34 @@ def test_check_all_rechecks_gated_rows_once_after_one_wait(
     legacy = als.read(als.LEGACY_FILE)
     assert legacy["navidrome-albert"]["ok"] is True
     assert legacy["navidrome-root"]["ok"] is True
+
+
+@pytest.mark.parametrize(
+    ("scheduled", "inst", "code", "fails"),
+    [
+        ("1", "admin", "launchd_no_start", False),
+        ("1", "alt", "launchd_no_start", False),
+        ("1", "private", "browser_down", True),
+        ("", "admin", "browser_down", True),
+    ],
+)
+def test_role_instance_down_from_launchd_is_not_checked(
+    monkeypatch: pytest.MonkeyPatch, scheduled: str, inst: str, code: str, fails: bool
+) -> None:
+    """A scheduled `-c` whose admin/alt browser browser.py refuses to cold-start
+    by design (tp#1663) records its rows unchecked, no failure; a down instance
+    launchd may start, or an interactive run, still fails (tp#3474)."""
+
+    @contextlib.contextmanager
+    def session(_inst: str) -> Any:
+        yield SimpleNamespace(up=False, unknown=False, problems=[])
+
+    monkeypatch.setenv(alsafari.SCHEDULED_ENV, scheduled)
+    monkeypatch.setattr(al, "instance_session", session)
+    monkeypatch.setattr(al, "needs_browser", lambda row: True)
+    recorded: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(al, "record_check", lambda *a: recorded.append(a))
+    failed: list[tuple[str, str]] = []
+    al._check_role_instance(inst, [_row("x", instance=inst)], failed)
+    assert [(r[0], r[1], r[3]["code"]) for r in recorded] == [("x", None, code)]
+    assert bool(failed) is fails
