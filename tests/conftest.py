@@ -122,6 +122,13 @@ def _private_journal(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_job_outcome_file(monkeypatch):
+    """tp#3431 B8: a suite run under log-ts.py must not write the job's
+    outcome report; a test that wants one sets its own temp file."""
+    monkeypatch.delenv("JOB_OUTCOME_FILE", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _private_agent_login_state(tmp_path, monkeypatch):
     """agent-login's state (checks, site stages, quarantine) lives in tmp.
 

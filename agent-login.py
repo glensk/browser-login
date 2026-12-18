@@ -131,6 +131,7 @@ import agent_login_safari as alsafari  # noqa: E402
 import agent_login_secrets  # noqa: E402
 import agent_login_state as als  # noqa: E402
 import agent_login_toolchain  # noqa: E402
+import job_outcome  # noqa: E402
 from agent_login_claude import (  # noqa: E402
     CLAUDE_ACCOUNTS,
     CONSOLE_ACCOUNTS,
@@ -227,6 +228,9 @@ ON_DEMAND_SITES = frozenset({"myfritz"})
 # One id per agent-login run: a site's failed checks count as two in a row
 # only from two different runs (agent_login_state.record_check, WS1b O10).
 RUN_ID = f"{os.getpid()}-{int(time.time())}"
+# tp#3431 B8: every site verdict this run recorded (`record_check`), the last
+# one per site — `-c`'s outcome report counts them.
+RUN_VERDICTS: dict[str, bool | None] = {}
 
 
 @dataclass(frozen=True)
@@ -1713,6 +1717,7 @@ def record_check(
     configured one (`configured_instance`); the identity verdict (WS5) as
     browser.py recorded it."""
     r = result or {}
+    RUN_VERDICTS[site] = ok
     state = "ok" if ok else ("unknown" if ok is None else "failed")
     proof_v = r.get("proof_v")
     inst = r.get("instance")
@@ -3499,6 +3504,7 @@ def check_all(*, mail: bool = False) -> int:  # pylint: disable=too-many-branche
     if not wait_for_network():
         print(f"⏸  no network ({NETWORK_HOST} does not resolve) — skipped, no mail")
         _record_unchecked(overview(), "offline", "no network — not checked")
+        job_outcome.report("skipped", f"no network ({NETWORK_HOST}), no site checked")
         return 0
     state = ensure_browser_up()
     if state == "unknown":
@@ -3508,6 +3514,7 @@ def check_all(*, mail: bool = False) -> int:  # pylint: disable=too-many-branche
         how = "down, and `browser.py up` did not start it"
         print(f"❌ shared Chromium: {how} — no site checked")
         _record_unchecked(overview(), "browser_down", f"shared Chromium {how}")
+        job_outcome.report("error", f"shared Chromium {how}, no site checked")
         if mail:
             send_mail(
                 "agent-login: shared Chromium does not start",
@@ -3539,7 +3546,34 @@ def check_all(*, mail: bool = False) -> int:  # pylint: disable=too-many-branche
     recheck_gated(gated, failed)
     if failed and mail:
         send_mail(*failure_mail(failed))
+    job_outcome.report(*check_outcome(failed, RUN_VERDICTS))
     return check_exit(failed)
+
+
+def check_outcome(
+    failed: list[tuple[str, str]], verdicts: dict[str, bool | None]
+) -> tuple[str, str]:
+    """`-c`'s outcome report (tp#3431 B8) from this run's site verdicts
+    (`RUN_VERDICTS`) and its failures: ``error`` when a login is unusable or
+    anything else failed (broker, a browser, toolchain …), else ``noop``."""
+    n = len(verdicts)
+    bad = sorted(site for site, ok in verdicts.items() if ok is False)
+    unknown = sorted(site for site, ok in verdicts.items() if ok is None)
+    other = [(label, how) for label, how in failed if label not in verdicts]
+    if bad:
+        text = f"{len(bad)} of {n} login(s) unusable: {job_outcome.names_text(bad)}"
+        if other:
+            text += f"; also {job_outcome.names_text([o[0] for o in other])}"
+        return "error", text
+    if other:
+        more = f" (+{len(other) - 1} more)" if len(other) > 1 else ""
+        return "error", f"{other[0][0]}: {other[0][1]}{more}"
+    if unknown:
+        return "noop", (
+            f"{n - len(unknown)} of {n} login(s) usable, {len(unknown)} unknown: "
+            f"{job_outcome.names_text(unknown)}"
+        )
+    return "noop", f"all {n} login(s) usable"
 
 
 # tp#3206: consecutive `-c` runs whose shared Chromium did not answer CDP.
@@ -3586,9 +3620,11 @@ def _browser_unknown_run() -> int:
     _record_unchecked(overview(), "browser_unresponsive", UNRESPONSIVE_HOW)
     runs, mail_now = _note_browser_unknown(True)
     if runs < BROWSER_UNKNOWN_MAIL_RUNS:
+        job_outcome.report("skipped", "shared Chromium did not answer (busy)")
         return 0
     fix = "run `browser.py down` then `browser.py up`"
     print(f"❌ shared Chromium did not answer CDP on {runs} consecutive runs — {fix}")
+    job_outcome.report("error", f"shared Chromium did not answer CDP on {runs} runs")
     if mail_now:
         send_mail(
             "agent-login: shared Chromium does not answer",
@@ -5628,11 +5664,57 @@ def _safari_target_in_safari(
 
 def keepalive_action() -> int:
     """`-k`: `keepalive_site` for every keep-alive site; 1 when a proof or
-    login failed, else 0 (a skip is 0)."""
+    login failed, else 0 (a skip is 0). The outcome report (tp#3431 B8)
+    sums up every site's `_kal_note`."""
+    KEEPALIVE_RUN.clear()
     rc = 0
     for site in kal.KEEPALIVE_SITES:
         rc = max(rc, keepalive_site(site))
+    job_outcome.report(*keepalive_outcome(KEEPALIVE_RUN))
     return rc
+
+
+# tp#3431 B8: how each keep-alive site of this run ended — (kind, why), kind
+# "kept" (a session seen or re-made), "skipped" (a gate) or "failed".
+KEEPALIVE_RUN: dict[str, tuple[str, str]] = {}
+# The short words of a keep-alive skip's stop code in the outcome report.
+KEEPALIVE_SKIP_TEXT = {
+    "safari_unavailable": "Safari not running",
+    "safari_py_missing": "safari.py missing",
+    "safari_py_outdated": "safari.py outdated",
+    "console_locked": "screen locked",
+    "not_on_console": "Albert not on the console",
+    "console_unknown": "console state unknown",
+    "albert_idle": "Mac idle",
+    "idle_unknown": "idle time unknown",
+}
+
+
+def _kal_note(site: str, kind: str, why: str = "") -> None:
+    """Remember how keep-alive site `site` ended this run (`KEEPALIVE_RUN`)."""
+    KEEPALIVE_RUN[site] = (kind, KEEPALIVE_SKIP_TEXT.get(why, why))
+
+
+def keepalive_outcome(run: dict[str, tuple[str, str]]) -> tuple[str, str]:
+    """`-k`'s outcome report: ``error`` when a site failed, ``acted`` when a
+    Safari session was kept alive, else ``skipped`` with the gates' words."""
+    by: dict[str, list[str]] = {"kept": [], "skipped": [], "failed": []}
+    for site, (kind, _why) in run.items():
+        by.setdefault(kind, []).append(site)
+    if by["failed"]:
+        site = by["failed"][0]
+        more = f" (+{len(by['failed']) - 1} more)" if len(by["failed"]) > 1 else ""
+        return "error", f"{site}: keep-alive {run[site][1]}{more}"
+    if by["kept"]:
+        n = len(by["kept"])
+        skipped = f"; {len(by['skipped'])} skipped" if by["skipped"] else ""
+        return "acted", (
+            f"kept {n} Safari login(s) alive: "
+            f"{job_outcome.names_text(by['kept'])}{skipped}"
+        )
+    whys = sorted({why for _kind, why in run.values()})
+    sites = job_outcome.names_text(sorted(run))
+    return "skipped", f"{'; '.join(whys) or 'no keep-alive site'} ({sites})"
 
 
 def _keepalive_ready(site: str) -> tuple[alsafari.Recipe, alsafari.Runner] | None:
@@ -5644,16 +5726,19 @@ def _keepalive_ready(site: str) -> tuple[alsafari.Recipe, alsafari.Runner] | Non
     recipe = safari_recipe(site) if safari_routed(site) else None
     if route is None or recipe is None or route.proof != "in_safari" or route.then:
         print(f"❌ {site}: keep-alive needs an in_safari route without a chain")
+        _kal_note(site, "failed", "needs an in_safari route without a chain")
         return None
     gate = alsafari.attended_gate()
     if gate is not None:
         print(f"⏸  {site}: keep-alive skipped — {phases.CODE_TEXT.get(gate, gate)}")
+        _kal_note(site, "skipped", gate)
         return None
     call, stop = _safari_py_ready(recipe)
     if call is not None and not kal.PROBE_FEATURES <= alsafari.features(call):
         call, stop = None, "safari_py_outdated"
     if call is None:
         print(f"⏸  {site}: keep-alive skipped — {phases.CODE_TEXT.get(stop, stop)}")
+        _kal_note(site, "skipped", stop)
         return None
     return recipe, call
 
@@ -5784,11 +5869,14 @@ def _keepalive_stopped(site: str, rc: int, code: str, what: str) -> int:
         print(
             f"⏸  {site}: keep-alive {what} needs Albert ({code}) — notification {said}"
         )
+        _kal_note(site, "skipped", f"{what} needs Albert ({code})")
         return 0
     if rc == BUSY_RC or (rc == alsafari.ENV_RC and what != "login"):
         print(f"⏸  {site}: keep-alive {what} skipped ({code}, exit {rc})")
+        _kal_note(site, "skipped", KEEPALIVE_SKIP_TEXT.get(code, f"{what} {code}"))
         return 0
     print(f"❌ {site}: keep-alive {what} stopped ({code}, exit {rc})")
+    _kal_note(site, "failed", f"{what} stopped ({code}, exit {rc})")
     if what == "login":
         said = _keepalive_notify(
             site,
@@ -5807,6 +5895,7 @@ def keepalive_site(site: str) -> int:
     1 = a proof or login failed."""
     if site not in kal.KEEPALIVE_SITES:
         print(f"❌ {site}: not a keep-alive site — nothing done")
+        _kal_note(site, "failed", "not a keep-alive site")
         return 2
     ready = _keepalive_ready(site)
     if ready is None:
@@ -5817,9 +5906,11 @@ def keepalive_site(site: str) -> int:
     if seen.state == "logged_in":
         print(f"✅ {site}: Albert's Safari is logged in (background probe)")
         kal.unproven_runs(site, proven=True)
+        _kal_note(site, "kept", "background probe")
         return 0
     if seen.why == "safari_unavailable":
         print(f"⏸  {site}: keep-alive skipped — Safari did not answer the probe")
+        _kal_note(site, "skipped", "Safari did not answer the probe")
         return 0
     rc, proven = _keepalive_decide(site, recipe, seen)
     if proven is not None:
@@ -5856,6 +5947,7 @@ def _keepalive_decide(  # pylint: disable=too-many-return-statements
     stop, busy = _keepalive_stop(site, now)
     if stop:
         print(f"⏸  {site}: not proven logged in ({seen.why}); no login — {stop}")
+        _kal_note(site, "skipped", stop)
         return 0, None if busy else False
     print(f"▶ {site}: not proven logged in ({seen.why}) — the -O proof in Safari")
     out = _keepalive_prove(site, recipe)
@@ -5863,6 +5955,7 @@ def _keepalive_decide(  # pylint: disable=too-many-return-statements
         print(f"⚠️ {site}: the -O proof's Safari window may be left open")
     if out.ok:
         print(f"✅ {site}: the -O proof found a working session — no login")
+        _kal_note(site, "kept", "-O proof")
         return 0, True
     if out.code != "safari_logged_out":
         _keepalive_proof_detail(site, out)
@@ -5873,6 +5966,7 @@ def _keepalive_decide(  # pylint: disable=too-many-return-statements
     rc = safari_target_action(site, "", keepalive=True)
     if rc == 0:
         print(f"✅ {site}: Albert's Safari is logged in again (keep-alive)")
+        _kal_note(site, "kept", "logged in again")
         return 0, True
     return _keepalive_stopped(site, rc, f"exit {rc}", "login"), (
         None if rc == BUSY_RC else False
@@ -6517,19 +6611,23 @@ def refresh_pass() -> int:
     while the daily check is not loaded (N2: the pass belongs to that set)."""
     if not daily_loaded():
         print(f"⏭  {LAUNCH_LABEL} is not loaded — refresh pass skipped")
+        job_outcome.report("skipped", f"{LAUNCH_LABEL} not loaded")
         return 0
     if not wait_for_network(timeout_s=REFRESH_NETWORK_WAIT_S):
         print(f"⏸  no network ({NETWORK_HOST}) — refresh pass skipped")
+        job_outcome.report("skipped", f"no network ({NETWORK_HOST})")
         return 0
     state = ensure_browser_up()
     if state == "unknown":
         print("⏸  shared Chromium did not answer (busy) — refresh pass skipped")
+        job_outcome.report("skipped", "shared Chromium did not answer (busy)")
         return 0
     if state == "down":
         print("❌ shared Chromium down and `browser.py up` failed — no refresh")
+        job_outcome.report("error", "shared Chromium down, `browser.py up` failed")
         return 1
     _browser("reap-owned", quiet=True, timeout_s=browser_timeout("reap-owned"))
-    bad = 0
+    tally: dict[str, list[str]] = {"fresh": [], "renewed": [], "failed": []}
     for row in overview()["rows"]:
         site = row["site"]
         if not row.get("session_refresh"):
@@ -6546,9 +6644,33 @@ def refresh_pass() -> int:
             continue
         how = refresh_step(site, check, "logged in")
         print(f"✅ {site}: {how}")
-        if "refresh failed" in how:
-            bad += 1
-    return 1 if bad else 0
+        kind = (
+            "failed"
+            if "refresh failed" in how
+            else "renewed"
+            if "(token renewed)" in how
+            else "fresh"
+        )
+        tally[kind].append(site)
+    job_outcome.report(*refresh_outcome(tally))
+    return 1 if tally["failed"] else 0
+
+
+def refresh_outcome(tally: dict[str, list[str]]) -> tuple[str, str]:
+    """`-R`'s outcome report (tp#3431 B8): the sites whose refresh failed,
+    were renewed or did not need it."""
+    n = sum(len(sites) for sites in tally.values())
+    if tally["failed"]:
+        return "error", (
+            f"{len(tally['failed'])} of {n} token refresh(es) failed: "
+            f"{job_outcome.names_text(tally['failed'])}"
+        )
+    if tally["renewed"]:
+        return "acted", (
+            f"refreshed {len(tally['renewed'])} login(s): "
+            f"{job_outcome.names_text(tally['renewed'])}"
+        )
+    return "noop", f"all {n} fresh"
 
 
 def toolchain_report() -> list[tuple[str, str]]:
@@ -6944,19 +7066,7 @@ def main() -> int:  # pylint: disable=too-many-return-statements,too-many-branch
     if args.keep_alive:  # tp#1644 B19: no overview, no agents file
         return keepalive_action()
     if args.snapshot:
-        # First, before anything else touches the browser: a guided login
-        # whose owner and watchdog both died leaves its record behind.
-        outcome = recover_stale_guided_login()
-        if outcome is not None:
-            print(outcome)
-        data = overview(fresh=True)
-        prune_removed(data)
-        _note, data["secrets"] = agent_login_secrets.secrets_state(
-            broker_request, _state_path(AGENTS_FILE_NAME).parent, fresh=True
-        )
-        write_agent_summary(data)
-        agent_login_keychain.refresh(_state_path("keychain.json"))
-        return 0 if data["broker_ok"] else 1
+        return snapshot_action()
     rc = login_action(args)
     if rc is not None:
         write_agent_summary()  # a check changed what agents can use
@@ -6981,6 +7091,66 @@ def main() -> int:  # pylint: disable=too-many-return-statements,too-many-branch
     else:
         print_report(data, fit_width(wide=args.wide))
     return 0 if data["broker_ok"] else 1
+
+
+def snapshot_action() -> int:
+    """`-S`: recover a stale guided login, then refresh the site-list and
+    secret-run snapshots, the agents file and the keychain list. 0 when the
+    broker answered, else 1; its outcome report says how many sites of the
+    `sites` snapshot changed (tp#3431 B8)."""
+    # First, before anything else touches the browser: a guided login
+    # whose owner and watchdog both died leaves its record behind.
+    outcome = recover_stale_guided_login()
+    if outcome is not None:
+        print(outcome)
+    before = _snapshot_sites()
+    data = overview(fresh=True)
+    prune_removed(data)
+    _note, data["secrets"] = agent_login_secrets.secrets_state(
+        broker_request, _state_path(AGENTS_FILE_NAME).parent, fresh=True
+    )
+    write_agent_summary(data)
+    agent_login_keychain.refresh(_state_path("keychain.json"))
+    job_outcome.report(
+        *snapshot_outcome(
+            before,
+            _snapshot_sites(),
+            broker=str(data.get("broker") or ""),
+            ok=bool(data["broker_ok"]),
+        )
+    )
+    return 0 if data["broker_ok"] else 1
+
+
+def snapshot_changes(before: list[dict], after: list[dict]) -> list[str]:
+    """The sites whose `sites` snapshot entry was added, removed or changed."""
+
+    def by_site(entries: list[dict]) -> dict[str, str]:
+        return {
+            str(e.get("site")): json.dumps(e, sort_keys=True, default=str)
+            for e in entries
+        }
+
+    old, new = by_site(before), by_site(after)
+    return sorted(
+        site for site in old.keys() | new.keys() if old.get(site) != new.get(site)
+    )
+
+
+def snapshot_outcome(
+    before: list[dict], after: list[dict], *, broker: str, ok: bool
+) -> tuple[str, str]:
+    """`-S`'s outcome report: ``error`` when the broker did not answer, else
+    ``acted`` with the changed sites or ``noop``."""
+    if not ok:
+        return "error", f"login broker: {broker}"
+    changed = snapshot_changes(before, after)
+    if changed:
+        return "acted", (
+            f"snapshot updated: {len(changed)} site(s) "
+            f"({job_outcome.names_text(changed)})"
+        )
+    return "noop", "snapshot unchanged"
 
 
 def print_report(data: dict, width: int | None) -> None:

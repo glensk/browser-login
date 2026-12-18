@@ -5,8 +5,9 @@ The LaunchAgent com.albert.browser-access-sweep runs this. With `-A` (and no
 instance env, CDP port or cache dir pinning one browser) it first probes
 every known instance's CDP port and exits 0 at once when none listens —
 `sweep-access -A` sweeps, records and prints nothing for a stopped instance
-either. Otherwise it imports browser.py as a module (its cached bytecode,
-instead of compiling the whole file as a script every run) and runs
+either (its outcome report: ``noop``). Otherwise it imports browser.py as a
+module (its cached bytecode, instead of compiling the whole file as a script
+every run) and runs
 ``browser.py sweep-access ARGS`` in this process: same sweep, same state
 file, same exit codes.
 """
@@ -24,6 +25,7 @@ from pathlib import Path
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN.parent))
 # pylint: disable=wrong-import-position
+import job_outcome  # noqa: E402
 from broker.identity import ROLE_INSTANCE_PORTS  # noqa: E402
 
 # pylint: enable=wrong-import-position
@@ -92,6 +94,8 @@ def forward_argv(args: argparse.Namespace) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.all_instances and nothing_runs(os.environ):
+        if not args.dry_run:  # tp#3431 B8 (a real pass reports in browser.py)
+            job_outcome.report("noop", "no Access cookie (no shared browser up)")
         return 0
     sys.path.insert(0, str(BIN))
     sys.argv = [str(BIN / "browser.py"), *forward_argv(args)]

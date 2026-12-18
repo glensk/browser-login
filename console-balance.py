@@ -62,6 +62,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable=wrong-import-position
+import job_outcome  # noqa: E402
 from agent_login_claude import CONSOLE_ACCOUNTS, SITE_INSTANCE, instance_users  # noqa: E402
 from agent_login_jobs import (  # noqa: E402
     BUSY_RC,
@@ -698,6 +699,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-q", "--quiet", action="store_true", help="print failures only")
     args = ap.parse_args(argv)
     rc = 0
+    results: list[tuple[str, str, str]] = []
     for label in args.account or sorted(ACCOUNTS):
         try:
             status, data, error = run_account(
@@ -705,15 +707,41 @@ def main(argv: list[str] | None = None) -> int:
             )
         except OSError as exc:
             print(f"❌ {label}: file error — {exc.strerror or exc}", file=sys.stderr)
+            results.append((label, "file_error", str(exc.strerror or exc)))
             rc = max(rc, 1)
             continue
+        results.append((label, status, str(error or data.get("error") or "")))
         if not args.quiet or status not in ("ok", "skipped"):
             print(_summary(label, status, data, error))
         if args.json:
             print(json.dumps(data, indent=1, sort_keys=True))
         if status not in NOT_FAILING:
             rc = 1
+    if not args.dry_run:
+        job_outcome.report(*run_outcome(results))
     return rc
+
+
+def run_outcome(results: list[tuple[str, str, str]]) -> tuple[str, str]:
+    """The run's outcome report (tp#3431 B8) from ``(account, status, why)``:
+    ``error`` for a failed reading or a logged-out / wrong account (it needs
+    a renewal), else ``acted`` when a balance was read, else ``skipped``
+    (back-off, busy, browser down)."""
+    bad = [r for r in results if r[1] not in NOT_FAILING]
+    bad += [r for r in results if r[1] in LOGGED_OUT]
+    if bad:
+        label, status, why = bad[0]
+        more = f" (+{len(bad) - 1} more)" if len(bad) > 1 else ""
+        return "error", f"{label}: {status}{f' — {why}' if why else ''}{more}"
+    read = [r[0] for r in results if r[1] == "ok"]
+    rest = "; ".join(
+        f"{label} {status}" for label, status, _ in results if status != "ok"
+    )
+    if read:
+        return "acted", f"{len(read)} account balance(s) refreshed" + (
+            f"; {rest}" if rest else ""
+        )
+    return "skipped", rest or "no account read"
 
 
 if __name__ == "__main__":

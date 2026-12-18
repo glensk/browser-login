@@ -190,6 +190,7 @@ from typing import Any, Literal, NamedTuple, NoReturn
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 # pylint: disable=wrong-import-position
 import agent_login_state as _als  # noqa: E402
+import job_outcome as _job_outcome  # noqa: E402
 from broker import access_team as _access_team  # noqa: E402
 from broker import identity as _identity  # noqa: E402
 from broker import onboarding as _onboarding  # noqa: E402
@@ -17416,8 +17417,10 @@ def _sweep_access_record(
     last journaled failure is an hour old: `_sweep_failure_due`; a clean pass
     writes none), one line. 1 on a failed sweep or an unwritable state file,
     else 0."""
+    global _SWEEP_LAST  # pylint: disable=global-statement
     name = _sweep_access_name()
     status = "dropped" if sweep.status == "ok" and sweep.dropped else sweep.status
+    _SWEEP_LAST = (status, len(sweep.dropped), sweep.error)
     now = time.time()
     prev = _read_json_dict(ACCESS_SWEEP_STATE_FILE) or {}
     prev_real = _sweep_last_real(prev)
@@ -17466,6 +17469,8 @@ def _sweep_access_record(
 
 def _sweep_access_busy(port: int, why: str, *, quiet: bool, dry_run: bool) -> int:
     """A busy pass: nothing swept, state ``busy`` (not in a dry run), 75."""
+    global _SWEEP_LAST  # pylint: disable=global-statement
+    _SWEEP_LAST = ("busy", 0, why)
     if not dry_run:
         _sweep_access_write(
             port, "busy", AccessSweep("busy", error=why), "sweep-access"
@@ -17514,8 +17519,18 @@ def _sweep_access_list(port: int, *, quiet: bool) -> int:
     return 0
 
 
+#: tp#3431 B8: this module's last pass — (status, team cookies dropped,
+#: error/why); status ``ok``/``dropped``/``failed``/``down``/``busy``.
+_SWEEP_LAST: tuple[str, int, str] | None = None
+#: `sweep-access -A`: every instance's `_SWEEP_LAST` (`_sweep_access_in`).
+_SWEEP_PASSES: dict[str, tuple[str, int, str]] = {}
+_SWEEP_PASSES_LOCK = threading.Lock()
+
+
 def _sweep_access_one(port: int, *, quiet: bool, dry_run: bool) -> int:
     """`sweep-access` on THIS instance (also the `-A` child)."""
+    global _SWEEP_LAST  # pylint: disable=global-statement
+    _SWEEP_LAST = None
     if _maint_live() is not None:
         return _sweep_access_busy(
             port, "a guided login owns the browser", quiet=quiet, dry_run=dry_run
@@ -17638,11 +17653,15 @@ def _thread_streams() -> Iterator[None]:
 
 
 def _sweep_access_in(inst: str, *, quiet: bool, dry_run: bool) -> int:
-    """`_sweep_access_one` of instance `inst`, on its own port."""
+    """`_sweep_access_one` of instance `inst`, on its own port; its pass
+    (`_SWEEP_LAST`) goes to `_SWEEP_PASSES` for the outcome report."""
     mod = _instance_module(inst)
-    return int(
-        mod._sweep_access_one(mod.DEFAULT_CDP_PORT, quiet=quiet, dry_run=dry_run)
-    )
+    rc = int(mod._sweep_access_one(mod.DEFAULT_CDP_PORT, quiet=quiet, dry_run=dry_run))
+    last = getattr(mod, "_SWEEP_LAST", None)
+    if last is not None:
+        with _SWEEP_PASSES_LOCK:
+            _SWEEP_PASSES[inst or "default"] = last
+    return rc
 
 
 def _sweep_access_child(
@@ -17692,14 +17711,19 @@ def _sweep_access_fanout(
     *,
     child_timeout_s: float = ACCESS_SWEEP_CHILD_TIMEOUT_S,
     deadline_s: float = ACCESS_SWEEP_FANOUT_DEADLINE_S,
+    passes: list[tuple[str, str, int, str]] | None = None,
 ) -> int:
     """`sweep-access -A`: one pass per instance whose CDP port answers (a
     thread of this process, tp#1963: `_sweep_access_child`), ALL
     AT ONCE (a stalled instance costs its own `child_timeout_s`, capped at
     ACCESS_SWEEP_CHILD_TIMEOUT_S, never the others' time), bounded overall
     by `deadline_s`; output tagged per instance, exit `_worst_rc`. A child
-    that times out or never reports is a journaled failure."""
+    that times out or never reports is a journaled failure. `passes` gets
+    one ``(instance, status, dropped, why)`` per instance that is not down
+    (the outcome report, tp#3431 B8)."""
     child_timeout_s = min(child_timeout_s, ACCESS_SWEEP_CHILD_TIMEOUT_S)
+    with _SWEEP_PASSES_LOCK:
+        _SWEEP_PASSES.clear()
     results: dict[str, _SweepChild | None] = {}
     lock = threading.Lock()
 
@@ -17744,6 +17768,8 @@ def _sweep_access_fanout(
             )
         if res is None:
             continue  # down: nothing to sweep
+        if passes is not None:
+            passes.append(_sweep_pass(name, res))
         for line in res.stdout.splitlines():
             print(tag + line)
         for line in res.stderr.splitlines():
@@ -17777,19 +17803,64 @@ def _sweep_access_fanout(
     return _worst_rc(codes)
 
 
+def _sweep_pass(name: str, res: _SweepChild) -> tuple[str, str, int, str]:
+    """One `-A` instance's pass for the outcome report: its recorded
+    `_SWEEP_LAST`, else what its exit says (a timeout is a failure)."""
+    with _SWEEP_PASSES_LOCK:
+        last = _SWEEP_PASSES.get(name)
+    if res.timed_out:
+        return name, "failed", 0, "timed out"
+    if last is not None:
+        return (name, *last)
+    status = {0: "ok", BUSY_RC: "busy"}.get(res.rc, "failed")
+    return name, status, 0, "" if status != "failed" else f"exit {res.rc}"
+
+
+def _sweep_outcome(passes: Sequence[tuple[str, str, int, str]]) -> tuple[str, str]:
+    """`sweep-access`'s outcome report (tp#3431 B8) from every pass:
+    ``error`` when one failed, ``acted`` when team cookies were dropped,
+    ``skipped`` when every running browser was busy, else ``noop``."""
+    up = [p for p in passes if p[1] != "down"]
+    failed = [p for p in up if p[1] == "failed"]
+    if failed:
+        what = ", ".join(f"{n} ({why or 'failed'})" for n, _s, _d, why in failed)
+        return "error", f"Access sweep failed in {len(failed)} browser(s): {what}"
+    dropped = [p for p in up if p[2] > 0]
+    if dropped:
+        n = sum(p[2] for p in dropped)
+        return "acted", f"dropped {n} Access cookie(s) in {len(dropped)} browser(s)"
+    busy = [p for p in up if p[1] == "busy"]
+    if busy and len(busy) == len(up):
+        return (
+            "skipped",
+            f"busy: {busy[0][3] or 'busy'} ({', '.join(p[0] for p in busy)})",
+        )
+    if not up:
+        return "noop", "no Access cookie (no shared browser up)"
+    swept = len(up) - len(busy)
+    tail = f"; busy: {', '.join(p[0] for p in busy)}" if busy else ""
+    return "noop", f"no Access cookie in {swept} browser(s){tail}"
+
+
 def cmd_sweep_access(
     port: int, *, all_instances: bool, quiet: bool, dry_run: bool, scheduled: bool
 ) -> int:
     """`sweep-access`: delete every Access team cookie of a running shared
     browser (every instance with `-A`). Exit 0 ok/down, 1 a failure, 75 busy
-    — 0 under `-S` (the LaunchAgent: busy is the next minute's work)."""
+    — 0 under `-S` (the LaunchAgent: busy is the next minute's work). A real
+    run writes the outcome report (`$JOB_OUTCOME_FILE`, tp#3431 B8)."""
+    passes: list[tuple[str, str, int, str]] = []
     if all_instances and not _fanout_pinned_env():
         argv = (
             ["sweep-access"] + (["-q"] if quiet else []) + (["-n"] if dry_run else [])
         )
-        rc = _sweep_access_fanout(argv)
+        rc = _sweep_access_fanout(argv, passes=passes)
     else:
         rc = _sweep_access_one(port, quiet=quiet, dry_run=dry_run)
+        if _SWEEP_LAST is not None:
+            passes.append((_sweep_access_name(), *_SWEEP_LAST))
+    if not dry_run:
+        _job_outcome.report(*_sweep_outcome(passes))
     return 0 if scheduled and rc == BUSY_RC else rc
 
 
@@ -23148,19 +23219,25 @@ def _fanout_pinned(args: argparse.Namespace) -> bool:
 
 
 def _instance_children(
-    argv: Sequence[str],
+    argv: Sequence[str], extra_env: Mapping[str, str] | None = None
 ) -> list[tuple[str, int, int | None, str, str]]:
     """Run ``browser.py ARGV`` once per known instance whose CDP port answers.
 
     ``(instance, port, rc, stdout, stderr)`` per instance; ``rc`` None = the
-    instance is down (never launched). Sequential, each bounded."""
+    instance is down (never launched). Sequential, each bounded. A child
+    never sees ``$JOB_OUTCOME_FILE``: the fan-out parent is the run's only
+    outcome writer (tp#3431 B8); `extra_env` is added to every child's."""
     out: list[tuple[str, int, int | None, str, str]] = []
     script = os.path.realpath(__file__)
     for inst, iport in INSTANCE_PORTS.items():
         if not _is_up(iport):
             out.append((inst, iport, None, "", ""))
             continue
-        env = {**os.environ, "CLAUDE_BROWSER_INSTANCE": inst}
+        env = {
+            **_job_outcome.child_env(),
+            **(extra_env or {}),
+            "CLAUDE_BROWSER_INSTANCE": inst,
+        }
         env.pop("CLAUDE_BROWSER_CDP_PORT", None)
         try:
             r = subprocess.run(
@@ -23809,6 +23886,17 @@ def _reap_idle_probe_mode(port: int) -> tuple[str, str]:
     return mode, note
 
 
+@dataclass
+class ReapTally:
+    """What one instance's real `reap` pass confirmed (tp#3431 B8): tabs
+    closed (dead owners', orphan markers, blank, idle), MCP processes
+    killed; `up` False when the browser was down (nothing reaped)."""
+
+    tabs: int = 0
+    procs: int = 0
+    up: bool = True
+
+
 def cmd_reap_idle(  # pylint: disable=too-many-arguments
     port: int,
     *,
@@ -23817,8 +23905,10 @@ def cmd_reap_idle(  # pylint: disable=too-many-arguments
     max_n: int,
     all_instances: bool,
     quiet: bool,
+    tally: ReapTally | None = None,
 ) -> int:
-    """`reap-idle`: close unpinned http(s) tabs idle past the threshold."""
+    """`reap-idle`: close unpinned http(s) tabs idle past the threshold
+    (`tally`: where `reap` counts the closed tabs)."""
     if all_instances and not _fanout_pinned_env():
         argv = ["reap-idle", "-m", str(max_n)]
         argv += (["-n"] if dry_run else []) + (["-q"] if quiet else [])
@@ -23847,6 +23937,8 @@ def cmd_reap_idle(  # pylint: disable=too-many-arguments
         _reap_idle_observe_gated(port)
     if maybe is not None:
         _reap_idle_summary(maybe, dry_run=False, quiet=quiet)
+        if tally is not None:
+            tally.tabs += len(maybe.closed)
     return rc
 
 
@@ -23895,14 +23987,20 @@ REAP_AFTER_UP_STAMP = "reap-after-up.stamp"
 REAP_AFTER_UP_LOG = "reap-after-up.log"
 
 
+#: A `reap -A` child writes its `ReapTally` (JSON) to ``<dir>/<instance>.json``
+#: when its parent names the dir here (the parent's outcome report).
+REAP_TALLY_DIR_ENV = "CLAUDE_BROWSER_REAP_TALLY_DIR"
+
+
 @dataclass
 class ReapOpts:
-    """The `reap` flags one pass needs."""
+    """The `reap` flags one pass needs; `tally` counts what it did."""
 
     dry_run: bool = False
     quiet: bool = False
     idle_h: float | None = None
     orphans_only: bool = False
+    tally: ReapTally = dataclasses.field(default_factory=ReapTally)
 
 
 def _reap_step_owned(port: int, opts: ReapOpts) -> int:
@@ -23923,6 +24021,7 @@ def _reap_step_owned(port: int, opts: ReapOpts) -> int:
     else:
         for tid in report.closed:
             print(f"✓ closed dead owner's tab {_id8(tid)}")
+        opts.tally.tabs += len(report.closed) + len(report.orphans.closed)
     failed = _reap_orphans_print(report.orphans, dry_run=opts.dry_run)
     if report.left:
         print(
@@ -23960,6 +24059,8 @@ def _reap_step_blank(port: int, opts: ReapOpts) -> int:
         print(
             f"would close: blank {label}" if opts.dry_run else f"✓ closed blank {label}"
         )
+    if not opts.dry_run:
+        opts.tally.tabs += len(run.closed)
     for label in run.failed:
         print(f"❌ failed: blank {label}", file=sys.stderr)
     if run.error:
@@ -23985,6 +24086,7 @@ def _reap_step_idle(port: int, opts: ReapOpts) -> int:
         max_n=REAP_IDLE_MAX_DEFAULT,
         all_instances=False,
         quiet=opts.quiet,
+        tally=opts.tally,
     )
     if opts.dry_run or not _is_up(port):
         return rc
@@ -24000,6 +24102,8 @@ def _reap_step_mcp(port: int, opts: ReapOpts) -> int:
     run = _mcp_reap_pass(port, dry_run=opts.dry_run)
     for label in run.would if opts.dry_run else run.killed:
         print(f"would kill: {label}" if opts.dry_run else f"✓ killed {label}")
+    if not opts.dry_run:
+        opts.tally.procs += len(run.killed)
     for label in run.failed:
         print(f"❌ failed to kill: {label}", file=sys.stderr)
     if run.error:
@@ -24036,6 +24140,7 @@ def _reap_this_instance(port: int, opts: ReapOpts) -> int:
     """Every step in order, each with its own budget, all under REAP_TOTAL_S;
     exit aggregated 1 > 75 > 0."""
     if not _is_up(port):
+        opts.tally.up = False
         if not opts.quiet:
             print("✅ browser is down — nothing to reap.")
         return 0
@@ -24059,13 +24164,95 @@ def _reap_this_instance(port: int, opts: ReapOpts) -> int:
 
 def cmd_reap(port: int, opts: ReapOpts, *, all_instances: bool) -> int:
     """`reap`: dead owners' tabs + orphan markers → blank trim → `reap-idle` →
-    orphaned MCP servers (`-o`: the first step only)."""
+    orphaned MCP servers (`-o`: the first step only). A real `-A` run is the
+    only writer of the outcome report (`$JOB_OUTCOME_FILE`, tp#3431 B8): its
+    children run without it and hand back their `ReapTally`."""
     if all_instances and not _fanout_pinned_env():
         argv = ["reap"] + (["-n"] if opts.dry_run else [])
         argv += (["-q"] if opts.quiet else []) + (["-o"] if opts.orphans_only else [])
         argv += ["-I", str(opts.idle_h)] if opts.idle_h is not None else []
-        return _reap_idle_fanout(argv)
-    return _reap_this_instance(port, opts)
+        if opts.dry_run:
+            return _reap_idle_fanout(argv)
+        return _reap_fanout(argv)
+    rc = _reap_this_instance(port, opts)
+    tally_dir = os.environ.get(REAP_TALLY_DIR_ENV, "")
+    if tally_dir and not opts.dry_run:
+        _reap_tally_write(Path(tally_dir), INSTANCE or "default", opts.tally)
+    elif all_instances and not opts.dry_run:
+        name = INSTANCE or "default"
+        _job_outcome.report(*_reap_outcome([(name, rc, opts.tally)]))
+    return rc
+
+
+def _reap_tally_write(where: Path, name: str, tally: ReapTally) -> None:
+    """A `reap -A` child's tally for its parent; a failed write only warns."""
+    try:
+        (where / f"{name}.json").write_text(
+            json.dumps(dataclasses.asdict(tally)), encoding="utf-8"
+        )
+    except OSError as exc:
+        print(f"⚠ reap tally not written: {_exc_line(exc)}", file=sys.stderr)
+
+
+def _reap_tally_read(where: Path, name: str) -> ReapTally | None:
+    """A child's `ReapTally` (None: none written or unreadable)."""
+    try:
+        data = json.loads((where / f"{name}.json").read_text(encoding="utf-8"))
+        return ReapTally(
+            tabs=int(data.get("tabs") or 0),
+            procs=int(data.get("procs") or 0),
+            up=bool(data.get("up", True)),
+        )
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def _reap_fanout(argv: list[str]) -> int:
+    """`reap -A` (real run): one child per running instance (`_instance_children`,
+    output tagged, rc aggregated like `_reap_idle_fanout`); each child hands
+    its `ReapTally` back through a private temp dir; then THE outcome report."""
+    results: list[tuple[str, int | None, ReapTally | None]] = []
+    codes: list[int] = []
+    with tempfile.TemporaryDirectory(prefix="reap-tally-") as where:
+        children = _instance_children(argv, {REAP_TALLY_DIR_ENV: where})
+        for inst, _iport, rc, stdout, stderr in children:
+            name = inst or "default"
+            if rc is None:
+                results.append((name, None, None))
+                continue
+            tag = f"[{name}] "
+            for line in stdout.splitlines():
+                print(tag + line)
+            for line in stderr.splitlines():
+                print(tag + line, file=sys.stderr)
+            codes.append(rc)
+            results.append((name, rc, _reap_tally_read(Path(where), name)))
+    _job_outcome.report(*_reap_outcome(results))
+    return _worst_rc(codes)
+
+
+def _reap_outcome(
+    results: Sequence[tuple[str, int | None, ReapTally | None]],
+) -> tuple[str, str]:
+    """`reap -A`'s outcome report from every instance's (name, exit, tally):
+    exit None or a tally with ``up`` False = that browser is down."""
+    up = [r for r in results if r[1] is not None and (r[2] is None or r[2].up)]
+    if not up:
+        return "skipped", "no shared browser up"
+    tabs = sum(r[2].tabs for r in up if r[2] is not None)
+    procs = sum(r[2].procs for r in up if r[2] is not None)
+    did = f"closed {tabs} tab(s), reaped {procs} process(es) in {len(up)} instance(s)"
+    failed = [r[0] for r in up if r[1] not in (0, BUSY_RC)]
+    if failed:
+        extra = f"; {did}" if tabs or procs else ""
+        return "error", f"{len(failed)} instance(s) failed: {', '.join(failed)}{extra}"
+    busy = [r[0] for r in up if r[1] == BUSY_RC]
+    tail = f"; busy: {', '.join(busy)}" if busy else ""
+    if tabs or procs:
+        return "acted", did + tail
+    if busy and len(busy) == len(up):
+        return "skipped", f"busy: {', '.join(busy)}"
+    return "noop", "nothing stale" + tail
 
 
 def _reap_after_up(port: int) -> bool:
@@ -24089,7 +24276,8 @@ def _reap_after_up(port: int) -> bool:
         "-o",
         "-q",
     ]
-    env = {k: v for k, v in os.environ.items() if k != MAINTENANCE_ENV}
+    # A detached follow-up never writes (or overwrites) the job's report.
+    env = {k: v for k, v in _job_outcome.child_env().items() if k != MAINTENANCE_ENV}
     try:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         stamp.touch()
