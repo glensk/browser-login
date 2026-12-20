@@ -40,9 +40,11 @@ Safety rules (each one tested):
   killed credential step this process clears the clipboard itself.
 * safari.py's free text (page text, candidates, error messages) is never
   stored or printed: only fixed codes, validated hosts and booleans leave.
-* safari.py is the fixed mydotfiles path (``DEFAULT_SAFARI_PY``); neither
-  ``$SAFARI_PY_BIN`` nor ``PATH`` can redirect a credential step outside a
-  pytest run (``PYTEST_CURRENT_TEST``).
+* safari.py is the fixed mydotfiles path (``DEFAULT_SAFARI_PY``: the
+  mydotfiles checkout from the code-root registry at its fixed home path,
+  else the legacy vault path; see ``repo_resolver``); neither
+  ``$SAFARI_PY_BIN``, ``XDG_CONFIG_HOME`` nor ``PATH`` can redirect a
+  credential step outside a pytest run (``PYTEST_CURRENT_TEST``).
 
 Headless Notion (tp#1633, Albert 2026-11-03): Notion's mail-code step may also
 run in the shared Chromium (``browser.py login notion -M``) — no Safari
@@ -84,6 +86,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import repo_resolver
 from agent_login_state import state_dir
 from broker.attended import (
     IDLE_MAX_S,
@@ -94,7 +97,12 @@ from broker.attended import (
 )
 
 SAFARI_PY_ENV = "SAFARI_PY_BIN"
-DEFAULT_SAFARI_PY = Path.home() / "obsidian/42-Git/home/mydotfiles/bin/safari.py"
+# mydotfiles' bin/safari.py (`repos path mydotfiles`); `pinned`: the registry at
+# its fixed home path, so no environment variable can redirect it.
+DEFAULT_SAFARI_PY = (
+    repo_resolver.repo_dir("mydotfiles", "home/mydotfiles", pinned=True)
+    / "bin/safari.py"
+)
 # Local, private (0600, outside the public repo): per site the vault item when
 # its name is ambiguous in Albert's own vault, the Google account to pick, the
 # expected account an import must prove, the himalaya mailbox, and whether the

@@ -20,6 +20,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Literal
 
+import repo_resolver
 from broker import safari_cookies
 
 MAIL_TO = "albert.glensk@gmail.com"
@@ -39,12 +40,13 @@ def job_python() -> str:
     return sys.executable
 
 
-# tp#1963: every LaunchAgent runs under mydotfiles' log-ts.py, which stamps
+# tp#1963: every LaunchAgent runs under mydotfiles' log-ts.py (`repos path
+# mydotfiles` + bin/log-ts.py, through repo_resolver), which stamps
 # each log line and keeps each run's CPU and wall time in
 # ~/.local/state/job-cpu/<label>.json (decide's routing page colours a job by
 # its CPU). Started by the job's own interpreter (tp#947: no `env python3`);
 # where it does not exist the job runs unwrapped.
-LOG_TS = Path.home() / "obsidian/42-Git/home/mydotfiles/bin/log-ts.py"
+LOG_TS = repo_resolver.repo_dir("mydotfiles", "home/mydotfiles") / "bin/log-ts.py"
 
 
 def log_ts_prefix(python: str) -> tuple[str, ...]:

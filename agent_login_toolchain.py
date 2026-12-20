@@ -32,10 +32,14 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import repo_resolver
+
 STAMP_HEADER = "# vault-touchid build stamp v1"
 VAULT_TOUCHID_STAMP = Path.home() / ".local" / "libexec" / "vault-touchid.stamp"
+#: vault-touchid's build script in the mydotfiles checkout (`repos path mydotfiles`).
 VAULT_TOUCHID_BUILD = (
-    Path.home() / "obsidian/42-Git/home/mydotfiles/tools/vault-touchid/build.sh"
+    repo_resolver.repo_dir("mydotfiles", "home/mydotfiles")
+    / "tools/vault-touchid/build.sh"
 )
 # The stable names vault-touchid's build.sh pins through: the uv-managed default
 # python (nix-config modules/home/uv.nix) and the Nix profile's node.

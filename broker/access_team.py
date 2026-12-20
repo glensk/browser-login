@@ -30,6 +30,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+import repo_resolver
 from broker.origins import ACCESS_GATE_SUFFIX
 
 #: Every Cloudflare Access team domain is ``<team>.cloudflareaccess.com``.
@@ -38,8 +39,11 @@ ACCESS_TEAM_PARENT = ACCESS_GATE_SUFFIX.lstrip(".")
 TEAM_DOMAIN_ENV = "CLAUDE_BROWSER_ACCESS_TEAM_DOMAIN"
 #: Path of the edge file to read ``team_domain`` from (default below).
 EDGE_FILE_ENV = "CLAUDE_BROWSER_ACCESS_EDGE_FILE"
-#: decide's edge configuration: the one place the team domain is written down.
-DEFAULT_EDGE_FILE = Path.home() / "obsidian/42-Git/infra/decide/config/edge.json"
+#: decide's edge configuration: the one place the team domain is written down
+#: (`repos path decide` + /config/edge.json).
+DEFAULT_EDGE_FILE = (
+    repo_resolver.repo_dir("decide", "infra/decide") / "config/edge.json"
+)
 
 
 def _norm(host: str) -> str:

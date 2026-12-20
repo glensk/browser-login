@@ -136,7 +136,8 @@ CODE_TEXT = {
         "Safari is not running, or JavaScript from Apple Events is off"
     ),
     "safari_py_missing": (
-        "safari.py is not installed at ~/obsidian/42-Git/home/mydotfiles/bin/safari.py"
+        "safari.py is not installed in mydotfiles' bin"
+        " (`repos path mydotfiles` + /bin/safari.py)"
     ),
     "safari_py_outdated": "safari.py lacks a feature this login needs (mydotfiles)",
     "safari_tab_moved": "the Safari login tab left the recipe's hosts — stopped",

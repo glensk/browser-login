@@ -39,13 +39,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import repo_resolver
+
 STATE_ENV = "CREDCTL_STATE_FILE"
 DEFAULT_STATE = Path.home() / ".local/state/credctl/check-latest.json"
 VERSION = 1
 STALE_S = 36 * 3600
 STARTED_GRACE_S = 3600
 MAX_LOCATIONS = 64
-MYDOTFILES_BIN = Path.home() / "obsidian/42-Git/home/mydotfiles/bin"
+#: mydotfiles' bin (`repos path mydotfiles`).
+MYDOTFILES_BIN = repo_resolver.repo_dir("mydotfiles", "home/mydotfiles") / "bin"
 DAILY = str(MYDOTFILES_BIN / "credctl-daily.sh")
 CREDCTL = str(MYDOTFILES_BIN / "credctl.py")
 

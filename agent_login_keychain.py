@@ -18,6 +18,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import repo_resolver
+
 # Apple/system items nobody stores by hand (noise in the list).
 _SYSTEM = re.compile(
     r"^(com\.apple\.|apple|ids:|airplay|bluetooth|icloud|handoff|continuity|"
@@ -53,7 +55,8 @@ def _scrub_client() -> str | None:
         os.environ.get("SECRET_BROKER_CLIENT"),
         shutil.which("secret-broker-client.py"),
         str(
-            Path.home() / "obsidian/42-Git/home/mydotfiles/bin/secret-broker-client.py"
+            repo_resolver.repo_dir("mydotfiles", "home/mydotfiles")
+            / "bin/secret-broker-client.py"
         ),
     ):
         if cand and os.access(cand, os.X_OK):
