@@ -760,13 +760,23 @@ def test_guided_window_retry_succeeds(guided_env):
     assert win.restored and log.count(("switch", "headless")) == 2
 
 
-def test_guided_window_failed_switch_headed_raises_and_reverts(guided_env):
+@pytest.mark.parametrize(
+    ("liveness", "hidden"), [("headed", True), ("unknown", False), ("headless", False)]
+)
+def test_guided_window_failed_switch_headed_raises_and_reverts(
+    guided_env, monkeypatch, liveness, hidden
+):
+    """A failed `switch headed` hides the window again only when the browser is
+    CONFIRMED headed. Liveness is stubbed: the real probe asks the browser
+    running on this machine."""
     log, rc, _owner = guided_env
+    monkeypatch.setattr(jobs, "browser_liveness", lambda: liveness)
     rc[("switch", "headed")] = [1]
     with pytest.raises(RuntimeError, match="switch headed failed"):
         with jobs.guided_window("notion"):
             pytest.fail("the block must not run")
-    assert ("switch", "headless") in log and log[-1] == ("release", "notion")
+    assert (("switch", "headless") in log) is hidden
+    assert log[-1] == ("release", "notion")
 
 
 def test_guided_window_hides_on_error_inside(guided_env):

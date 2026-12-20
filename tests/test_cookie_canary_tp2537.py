@@ -245,6 +245,7 @@ def test_canary_fails_on_memory_only_cookies(tmp_path, monkeypatch, capsys):
 
 
 def test_canary_green_and_young_browser(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(browser, "CACHE_DIR", tmp_path / "state")  # no live baseline
     _cookies_db(tmp_path / "Default" / "Network" / "Cookies", 5)
     monkeypatch.setattr(browser, "PROFILE_DIR", tmp_path)
     _wire(monkeypatch, memory=5, uptime=300.0)
