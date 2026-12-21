@@ -48,6 +48,10 @@ PLIST="/Library/LaunchDaemons/${LABEL}.plist"
 SOCKET="${RUN_DIR}/broker.sock"
 LINK_DIR="/usr/local/bin"
 LINK="${LINK_DIR}/secret-run"
+# What a release ships (`git archive HEAD -- <these>`): the one list.
+# tests/test_release_imports.py checks that every shipped module's imports
+# resolve to the stdlib, a locked dependency or a file in this list.
+RELEASE_FILES=(broker bin/secret_run.py bin/secret-run repo_resolver.py pyproject.toml uv.lock)
 INVOKER="${SUDO_USER:-}"
 [[ -n "$INVOKER" ]] || INVOKER="$(/usr/bin/id -un)"
 INVOKER_HOME="$(/usr/bin/dscl . -read "/Users/${INVOKER}" NFSHomeDirectory | /usr/bin/awk '{print $2}')"
@@ -402,11 +406,11 @@ install_release() {
 	# The archive is produced as the user (git never runs as root) and only
 	# unpacked as root; it is exactly the audited commit, not the work tree.
 	if ((DRY)); then
-		printf '+ /usr/bin/sudo -H -u %s /usr/bin/git -C %q archive %s broker bin/secret_run.py bin/secret-run pyproject.toml uv.lock | /usr/bin/tar -xf - -C %q\n' \
-			"$INVOKER" "$REPO_DIR" "$head" "$rel"
+		printf '+ /usr/bin/sudo -H -u %s /usr/bin/git -C %q archive %s %s | /usr/bin/tar -xf - -C %q\n' \
+			"$INVOKER" "$REPO_DIR" "$head" "${RELEASE_FILES[*]}" "$rel"
 	else
 		as_user /usr/bin/git -C "$REPO_DIR" archive --format=tar "$head" \
-			broker bin/secret_run.py bin/secret-run pyproject.toml uv.lock |
+			"${RELEASE_FILES[@]}" |
 			/usr/bin/tar -xf - -C "$rel"
 		printf '%s\n' "$head" >"${rel}/COMMIT"
 	fi
