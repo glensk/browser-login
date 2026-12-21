@@ -1,4 +1,4 @@
-# pyvenv_bootstrap v6 — managed copy of mydotfiles/bin/pyvenv_bootstrap.py; edit there, pyvenv.py -S
+# pyvenv_bootstrap v8 — managed copy of mydotfiles/bin/pyvenv_bootstrap.py; edit there, pyvenv.py -S
 """Run a repo's executable Python scripts under the repo's own ``.venv`` — from any
 cwd, however the script was started, creating the venv on first use.
 
@@ -77,7 +77,10 @@ Constraints — do not break these
   ``.venv/.pyvenv-incomplete`` marker, so two unattended jobs starting on a
   fresh clone cannot corrupt one another's install; a marked venv is rebuilt.
 * the dependency input's sha256 is stamped into ``.venv/.pyvenv-input-sha256``;
-  a changed requirements/lock re-installs into the EXISTING venv.
+  a changed requirements/lock re-installs into the EXISTING venv. The digest
+  is taken BEFORE the install and that value is stamped (v8, tp#3581): an
+  input edited during the install leaves the stamp stale, so the next start
+  re-syncs instead of trusting content that was never installed.
 * ``PYVENV_DEBUG=1`` prints one ``pyvenv: <decision>`` line per decision on
   stderr (``usable``, ``exec …``, ``create …``, ``repair …``, ``stale-stamp``).
 """
@@ -95,7 +98,7 @@ import sys
 import time
 from typing import Any, NoReturn, TextIO
 
-VERSION = 7
+VERSION = 8
 
 _SENTINEL_ENV = "PYVENV_BOOTSTRAPPED"
 _STAMP = ".pyvenv-input-sha256"
@@ -430,6 +433,9 @@ def _create_or_repair(
                 fh.write(reason + "\n")
         except OSError:
             pass
+        # Digest what is about to be installed, not what exists afterwards: an
+        # input edited mid-install must leave the stamp stale (tp#3581).
+        digest = _input_digest(files) if files else ""
         if not _install(root, mode, files, uv, venv_python):
             _fail(
                 f"installing into {venv_dir} failed; run by hand: "
@@ -451,7 +457,7 @@ def _create_or_repair(
                 )
                 + f"; inspect {files[0] if files else root}"
             )
-        _write_stamp(root, _input_digest(files) if files else "")
+        _write_stamp(root, digest)
         try:
             os.remove(incomplete)
         except OSError:
