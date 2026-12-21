@@ -271,6 +271,46 @@ def test_signal_death_is_128_plus_n_and_exec_failures():
     assert _run_pipe(["/nonexistent/cmd"])[0].exit_code == 127
 
 
+@pytest.mark.parametrize("runner", ["run_pipe", "run_pty"])
+def test_a_signal_between_spawn_and_handlers_reaches_the_child(monkeypatch, runner):
+    """Regression: a SIGTERM after the spawn but before `_forwarding` installed
+    its handlers hit secret-run itself (default action: dead) and left the
+    child, in its own session, running. It now stays blocked until the
+    handlers are in place, is then forwarded, and the child (which must not
+    inherit the blocked mask) dies of it."""
+    real_group = sr._Group
+    leaked: list[int] = []
+
+    def group_then_sigterm(proc, timeout):
+        group = real_group(proc, timeout)
+        os.kill(os.getpid(), signal.SIGTERM)  # spawned, handlers not yet in
+        return group
+
+    monkeypatch.setattr(sr, "_Group", group_then_sigterm)
+    previous = signal.signal(signal.SIGTERM, lambda sig, _f: leaked.append(sig))
+    r, w = os.pipe()
+    kw = {"err_fd": w} if runner == "run_pipe" else {}
+    try:
+        res = getattr(sr, runner)(
+            ["sleep", "30"],
+            dict(os.environ),
+            [],
+            in_fd=None,
+            out_fd=w,
+            timeout=10,
+            forward_signals=True,
+            **kw,
+        )
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        os.close(w)
+    _drain(r)
+    os.close(r)
+    assert not leaked, "the signal hit secret-run, not the child"
+    assert res.exit_code == 128 + signal.SIGTERM
+    assert signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+
+
 def test_not_executable_is_126(tmp_path):
     script = tmp_path / "noexec.sh"
     script.write_text("#!/bin/sh\necho hi\n")

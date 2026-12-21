@@ -408,14 +408,50 @@ class _Group:  # pylint: disable=too-many-instance-attributes  # kill-phase cloc
         return 128 - rc if rc < 0 else rc
 
 
+class _SignalHold:
+    """The forwarded signals blocked from before the spawn until `_forwarding`
+    has its handlers in place (`release`): one arriving in that gap stays
+    pending and is then forwarded, instead of killing secret-run with the
+    default action while the child (its own session) runs on. A blocked mask
+    survives fork and exec, so the child restores the caller's mask first
+    (`child_setup`, a preexec hook). Inactive (no-op) when not forwarding."""
+
+    def __init__(self, enabled: bool) -> None:
+        self.active = enabled
+        self._mask: set[int | signal.Signals] | None = (
+            signal.pthread_sigmask(signal.SIG_BLOCK, FORWARDED_SIGNALS)
+            if enabled
+            else None
+        )
+
+    def child_setup(self) -> None:
+        """Restore the caller's mask in the child, between fork and exec."""
+        if self._mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, self._mask)
+
+    def release(self) -> None:
+        """Restore the caller's mask: a pending signal is delivered now."""
+        if self._mask is not None:
+            mask, self._mask = self._mask, None
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+    def __enter__(self) -> _SignalHold:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.release()
+
+
 @contextlib.contextmanager
 def _forwarding(
-    group: _Group, enabled: bool, on_winch: Callable[[], None] | None = None
+    group: _Group, hold: _SignalHold, on_winch: Callable[[], None] | None = None
 ) -> Iterator[None]:
     """Forward SIGINT/SIGTERM/SIGHUP/SIGQUIT to the group (and SIGWINCH to
     `on_winch`) while the child runs; previous handlers restored after.
-    SIGINT/SIGTERM/SIGHUP also arm the group's SIGKILL deadline."""
-    if not enabled:
+    SIGINT/SIGTERM/SIGHUP also arm the group's SIGKILL deadline. The `hold`
+    is released once the handlers are installed, so a signal that arrived
+    since the spawn reaches the group too."""
+    if not hold.active:
         yield
         return
 
@@ -431,6 +467,7 @@ def _forwarding(
         saved[signal.SIGWINCH] = signal.signal(
             signal.SIGWINCH, lambda _s, _f: on_winch()
         )
+    hold.release()
     try:
         yield
     finally:
@@ -569,84 +606,87 @@ def run_pipe(
     forward_signals: bool = False,
 ) -> RunResult:
     """Default mode: pipes for stdin/stdout/stderr, one masker per stream."""
-    try:
-        proc = subprocess.Popen(  # pylint: disable=consider-using-with
-            cmd,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-            close_fds=True,
-        )
-    except OSError as exc:
-        return _spawn_error(exc)
-    assert proc.stdin and proc.stdout and proc.stderr
-    group = _Group(proc, timeout)
-    sel = selectors.DefaultSelector()
-    maskers = {
-        proc.stdout.fileno(): (Masker(patterns), out_fd),
-        proc.stderr.fileno(): (Masker(patterns), err_fd),
-    }
-    for fd in maskers:
-        os.set_blocking(fd, False)
-        sel.register(fd, selectors.EVENT_READ, "child")
-    stdin_fd = proc.stdin.fileno()
-    os.set_blocking(stdin_fd, False)
-    child_in: int | None = stdin_fd
-    pump = _InputPump(sel, in_fd, stdin_data)
-    open_streams = len(maskers)
-    try:
-        with _forwarding(group, forward_signals):
-            while open_streams and not group.give_up():
-                wait = pump.wait()
-                for key, _ev in sel.select(wait):
-                    if key.data == "agent":
-                        pump.on_readable()
-                        continue
-                    masker, dest = maskers[key.fd]
-                    try:
-                        data = os.read(key.fd, READ_CHUNK)
-                    except BlockingIOError:
-                        continue
-                    except OSError:
-                        data = b""
-                    if data:
-                        out = masker.feed(data)
-                    else:
-                        out = masker.flush()
-                        sel.unregister(key.fd)
-                        open_streams -= 1
-                    if out and not group.epipe:
+    with _SignalHold(forward_signals) as hold:
+        try:
+            # pylint: disable-next=consider-using-with,subprocess-popen-preexec-fn
+            proc = subprocess.Popen(
+                cmd,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+                preexec_fn=hold.child_setup if hold.active else None,
+                close_fds=True,
+            )
+        except OSError as exc:
+            return _spawn_error(exc)
+        assert proc.stdin and proc.stdout and proc.stderr
+        group = _Group(proc, timeout)
+        sel = selectors.DefaultSelector()
+        maskers = {
+            proc.stdout.fileno(): (Masker(patterns), out_fd),
+            proc.stderr.fileno(): (Masker(patterns), err_fd),
+        }
+        for fd in maskers:
+            os.set_blocking(fd, False)
+            sel.register(fd, selectors.EVENT_READ, "child")
+        stdin_fd = proc.stdin.fileno()
+        os.set_blocking(stdin_fd, False)
+        child_in: int | None = stdin_fd
+        pump = _InputPump(sel, in_fd, stdin_data)
+        open_streams = len(maskers)
+        try:
+            with _forwarding(group, hold):
+                while open_streams and not group.give_up():
+                    wait = pump.wait()
+                    for key, _ev in sel.select(wait):
+                        if key.data == "agent":
+                            pump.on_readable()
+                            continue
+                        masker, dest = maskers[key.fd]
                         try:
-                            _write_all(dest, out)
-                        except (BrokenPipeError, OSError):
-                            group.epipe = True
-                            group.terminate(TERM_GRACE_S)
-                if child_in is not None:
-                    if group.child_exited():
-                        pump.stop()
-                    elif not pump.push(child_in):
-                        pump.stop()
-                    if pump.eof and not pump.pending:
-                        proc.stdin.close()
-                        child_in = None
-                group.tick(open_streams > 0)
-            for fd, (masker, dest) in maskers.items():  # given up: release the rest
-                if fd in sel.get_map():
-                    out = masker.flush()
-                    if out and not group.epipe:
-                        with contextlib.suppress(OSError):
-                            _write_all(dest, out)
-    finally:
-        pump.stop()
-        sel.close()
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            with contextlib.suppress(OSError):
-                stream.close()
-        code = group.finish()
-    masked = sum(m.masked for m, _d in maskers.values())
-    return RunResult(code, masked)
+                            data = os.read(key.fd, READ_CHUNK)
+                        except BlockingIOError:
+                            continue
+                        except OSError:
+                            data = b""
+                        if data:
+                            out = masker.feed(data)
+                        else:
+                            out = masker.flush()
+                            sel.unregister(key.fd)
+                            open_streams -= 1
+                        if out and not group.epipe:
+                            try:
+                                _write_all(dest, out)
+                            except (BrokenPipeError, OSError):
+                                group.epipe = True
+                                group.terminate(TERM_GRACE_S)
+                    if child_in is not None:
+                        if group.child_exited():
+                            pump.stop()
+                        elif not pump.push(child_in):
+                            pump.stop()
+                        if pump.eof and not pump.pending:
+                            proc.stdin.close()
+                            child_in = None
+                    group.tick(open_streams > 0)
+                for fd, (masker, dest) in maskers.items():  # given up: release the rest
+                    if fd in sel.get_map():
+                        out = masker.flush()
+                        if out and not group.epipe:
+                            with contextlib.suppress(OSError):
+                                _write_all(dest, out)
+        finally:
+            pump.stop()
+            sel.close()
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                with contextlib.suppress(OSError):
+                    stream.close()
+            code = group.finish()
+        masked = sum(m.masked for m, _d in maskers.values())
+        return RunResult(code, masked)
 
 
 def _winsize(fd: int) -> bytes | None:
@@ -747,49 +787,55 @@ def run_pty(
 ) -> RunResult:
     """``-t``: the child on a pseudo-terminal; its output masked in PTY mode."""
     master, slave = os.openpty()
-    try:
-        _copy_winsize((in_fd, out_fd), slave)
-        if stdin_data is not None:  # the injected value must not be echoed
-            attrs = termios.tcgetattr(slave)
-            attrs[3] &= ~termios.ECHO
-            termios.tcsetattr(slave, termios.TCSANOW, attrs)
+    with _SignalHold(forward_signals) as hold:
         try:
-            # pylint: disable-next=consider-using-with,subprocess-popen-preexec-fn
-            proc = subprocess.Popen(
-                cmd,
-                env=env,
-                stdin=slave,
-                stdout=slave,
-                stderr=slave,
-                start_new_session=True,
-                preexec_fn=_set_ctty,
-                close_fds=True,
-            )
-        except OSError as exc:
-            return _spawn_error(exc)
-    finally:
-        os.close(slave)
-    group = _Group(proc, timeout)
-    masker = Masker(patterns, pty=True)
-    sel = selectors.DefaultSelector()
-    os.set_blocking(master, False)
-    sel.register(master, selectors.EVENT_READ, "child")
-    data = stdin_data + b"\x04" if stdin_data is not None else None
-    pump = _InputPump(sel, in_fd, data, eof_byte=b"\x04")
+            _copy_winsize((in_fd, out_fd), slave)
+            if stdin_data is not None:  # the injected value must not be echoed
+                attrs = termios.tcgetattr(slave)
+                attrs[3] &= ~termios.ECHO
+                termios.tcsetattr(slave, termios.TCSANOW, attrs)
 
-    def on_winch() -> None:
-        _copy_winsize((in_fd, out_fd), master)
+            def child_setup() -> None:  # runs in the child between fork and exec
+                hold.child_setup()
+                _set_ctty()
 
-    try:
-        with _raw_terminal(in_fd), _forwarding(group, forward_signals, on_winch):
-            _pty_loop(master, group, masker, pump, sel, out_fd)
-    finally:
-        pump.stop()
-        sel.close()
-        code = group.finish()
-        with contextlib.suppress(OSError):
-            os.close(master)
-    return RunResult(code, masked=masker.masked)
+            try:
+                # pylint: disable-next=consider-using-with,subprocess-popen-preexec-fn
+                proc = subprocess.Popen(
+                    cmd,
+                    env=env,
+                    stdin=slave,
+                    stdout=slave,
+                    stderr=slave,
+                    start_new_session=True,
+                    preexec_fn=child_setup,
+                    close_fds=True,
+                )
+            except OSError as exc:
+                return _spawn_error(exc)
+        finally:
+            os.close(slave)
+        group = _Group(proc, timeout)
+        masker = Masker(patterns, pty=True)
+        sel = selectors.DefaultSelector()
+        os.set_blocking(master, False)
+        sel.register(master, selectors.EVENT_READ, "child")
+        data = stdin_data + b"\x04" if stdin_data is not None else None
+        pump = _InputPump(sel, in_fd, data, eof_byte=b"\x04")
+
+        def on_winch() -> None:
+            _copy_winsize((in_fd, out_fd), master)
+
+        try:
+            with _raw_terminal(in_fd), _forwarding(group, hold, on_winch):
+                _pty_loop(master, group, masker, pump, sel, out_fd)
+        finally:
+            pump.stop()
+            sel.close()
+            code = group.finish()
+            with contextlib.suppress(OSError):
+                os.close(master)
+        return RunResult(code, masked=masker.masked)
 
 
 # ---------------------------------------------------------------------------
