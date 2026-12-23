@@ -444,8 +444,8 @@ def send_mail(subject: str, body: str) -> bool:
     gog = gog_bin()
     if gog is None:
         print(
-            "❌ gog not found — set GOG_BIN or install with mydotfiles "
-            "bin/gog-install.py -u; no mail sent"
+            "❌ gog not found — set GOG_BIN or run a Home Manager switch "
+            "(nix-config modules/home/gog.nix); no mail sent"
         )
         return False
     res = subprocess.run(
