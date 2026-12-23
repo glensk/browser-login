@@ -1390,7 +1390,11 @@ login as `safari-agent`; a guided login as `guided`.
 **More durability:**
 
 - **On demand:** `myfritz` (10 h sessions) is never checked or logged in by the
-  daily run. Agents call `browser.py login myfritz` when they need it.
+  daily run. Agents call `browser.py login myfritz` when they need it. The same
+  list (`ON_DEMAND_SITES` in `agent-login.py`) holds logins no script or job
+  uses: `immich` (server switched off, tp#183), `abs-albert`, `aurral`. Their
+  vault items, sessions and quarantines are untouched. To have one checked daily
+  again, take it out of the list and, if quarantined, run `-Q SITE`.
 - **Refresh pass:** `-R` runs as the LaunchAgent `com.albert.agent-login-refresh`,
   every 6 h, and only while the daily job is loaded. It renews refreshable
   tokens (NPM) below 12 h left. It never logs in and never submits.
@@ -1954,7 +1958,7 @@ Examples:
 ./agent-login.py -H runai-test3  # its identity proofs that did not say match (all: -H)
 ```
 
-Sites on Albert's session (Safari sites, galaxus-de, Notion, Slack, OpenAI, claude.ai) are renewed by AGENTS with -L (Notion headlessly, also while Albert is away) — never a to-do for Albert, except a CAPTCHA, an SMS code or a push / security-key approval (exit 4, named) and the Touch ID touch of `~/.local/libexec/vault-touchid unlock-safari -a main` / `broker-add.py`, which the agent runs itself when the vault is locked. myfritz is on demand: never checked daily.
+Sites on Albert's session (Safari sites, galaxus-de, Notion, Slack, OpenAI, claude.ai) are renewed by AGENTS with -L (Notion headlessly, also while Albert is away) — never a to-do for Albert, except a CAPTCHA, an SMS code or a push / security-key approval (exit 4, named) and the Touch ID touch of `~/.local/libexec/vault-touchid unlock-safari -a main` / `broker-add.py`, which the agent runs itself when the vault is locked. myfritz, immich, abs-albert and aurral are on demand: never checked daily.
 
 Where a login broke: every check records its PHASE (precheck, limiter, vault, recipe, submit, profile-proof, broker-proof, bundle-export, cookie-inject, storage-inject, client-proof, consumer-followup, safari-source, unknown) and a code, a redacted detail and the broker's screenshot; the overview shows them. A ✅ is a fresh (≤ 36 h), proven check; older reads ❓. The daily check (-c) never logs in a site that is pending, quarantined, locked, in cooldown, without a sentinel, changed since its promotion or flagged by the onboarding review, and never retries after the password may have been sent. Adding a site: README "Adding a site to the broker".
 

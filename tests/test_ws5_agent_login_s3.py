@@ -614,8 +614,8 @@ def test_group_headers_only_where_their_members_are(
     data = _overview(monkeypatch, _sites())
     text = al.agent_summary(data, _all_ok())
     head = "- one site, several accounts (abs-albert, abs-root)"
-    assert text.count(head) == 2  # abs-albert ✅, abs-root ❌
-    ok_at, bad_at = text.index("✅ abs-albert"), text.index("❌ abs-root")
+    assert text.count(head) == 2  # abs-albert ⏯ (on demand), abs-root ❌
+    ok_at, bad_at = text.index("⏯ abs-albert"), text.index("❌ abs-root")
     first, second = text.index(head), text.rindex(head)
     assert first < ok_at < second < bad_at
     gl = "- one site, several accounts (gitlab-sdsc-admin"

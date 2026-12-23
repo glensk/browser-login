@@ -1516,12 +1516,12 @@ def test_unchecked_run_does_not_re_add_unjudged_rows() -> None:
         _row("ricardo", status="safari"),
         _row("authentik-test3", shares_login_with=["authentik-glensk"]),
         _row("myfritz"),
-        _row("aurral"),
+        _row("jellyfin"),
     ]
     al._record_unchecked({"rows": rows}, "offline", "no network — not checked")
     legacy = als.read(als.LEGACY_FILE)
-    assert set(legacy) == {"aurral"} and legacy["aurral"]["ok"] is False
-    assert al.daily_unjudged(_row("aurral")) == ""
+    assert set(legacy) == {"jellyfin"} and legacy["jellyfin"]["ok"] is False
+    assert al.daily_unjudged(_row("jellyfin")) == ""
 
 
 MUSIC = "https://music.dom42.space/app/"
@@ -1576,14 +1576,14 @@ def test_still_gated_stays_unknown_and_is_not_retried_again(
     monkeypatch.setattr(al, "ensure_browser_up", lambda: True)
     failed: list = []
     gated: list = []
-    row = _row("abs-albert", check_url="https://audiobookshelf.dom42.space/x/")
+    row = _row("jellyfin", check_url="https://audiobookshelf.dom42.space/x/")
     al._check_row(row, failed, lambda: True, gated=gated)
     al.recheck_gated(
         gated, failed, clock=lambda: 1e12, sleep=lambda s: pytest.fail("slept")
     )
-    assert calls == ["abs-albert", "abs-albert"]
+    assert calls == ["jellyfin", "jellyfin"]
     assert len(gated) == 1  # the re-check did not queue another round
-    assert als.checks()["abs-albert"]["state"] == "unknown" and not failed
+    assert als.checks()["jellyfin"]["state"] == "unknown" and not failed
 
 
 def test_role_instance_gated_rows_recheck_in_their_instance(

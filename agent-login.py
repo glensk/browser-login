@@ -73,7 +73,8 @@ claude.ai) are renewed by AGENTS with -L (Notion headlessly, also while Albert
 is away) — never a to-do for Albert, except
 a CAPTCHA, an SMS code or a push / security-key approval (exit 4, named) and
 the Touch ID touch of `~/.local/libexec/vault-touchid unlock-safari -a main` / `broker-add.py`,
-which the agent runs itself when the vault is locked. myfritz is on demand: never checked daily.
+which the agent runs itself when the vault is locked. myfritz,
+immich, abs-albert and aurral are on demand: never checked daily.
 
 Where a login broke: every check records its PHASE (precheck, limiter, vault,
 recipe, submit, profile-proof, broker-proof, bundle-export, cookie-inject,
@@ -224,7 +225,10 @@ ASSISTED_FLOW = "assisted"
 # WS1b: logged in when an agent needs it, never by the daily check (Albert,
 # 2026-10-11: MyFRITZ's Keycloak session lasts 10 h — a daily ✅ would be
 # stale by the evening). `-c` neither checks nor logs them in.
-ON_DEMAND_SITES = frozenset({"myfritz"})
+# tp#3651 (2026-12-23): also logins no script or job uses — immich (its server
+# is switched off, tp#183), abs-albert, aurral. Vault items, sessions and
+# quarantines are untouched; to have one checked again, take it out here.
+ON_DEMAND_SITES = frozenset({"myfritz", "immich", "abs-albert", "aurral"})
 # One id per agent-login run: a site's failed checks count as two in a row
 # only from two different runs (agent_login_state.record_check, WS1b O10).
 RUN_ID = f"{os.getpid()}-{int(time.time())}"
