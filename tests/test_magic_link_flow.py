@@ -111,16 +111,27 @@ class Mailbox:
 
 
 class Page:
-    def __init__(self):
+    """The login tab after the click: `text` and `notes` are what it shows."""
+
+    def __init__(
+        self, text: str = f"Click the link sent to\n{ME}", notes=(), bot_check=False
+    ):
         self.gotos: list[str] = []
         self.url = "https://claude.ai/login"
+        self.shown = {"text": text, "notes": list(notes)}
+        self.bot_check = bot_check
+
+    def evaluate(self, js):
+        if js == browser.CHALLENGE_JS:
+            return self.bot_check
+        return self.shown if js == browser._LOGIN_PAGE_JS else ""
 
     def goto(self, url, **kwargs):
         self.gotos.append(url)
         self.url = "https://claude.ai/new"
 
     def wait_for_timeout(self, ms):
-        return None
+        browser.time.sleep(ms / 1000)  # the fixture's fake clock
 
 
 @pytest.fixture(name="mbox")
@@ -258,6 +269,44 @@ def test_invalid_allow_list_does_not_submit(mbox, monkeypatch, capsys):
 def test_form_failure_is_not_submitted(mbox, monkeypatch):
     monkeypatch.setattr(browser, "_claude_fill_email_and_continue", lambda p, e: False)
     assert browser._claude_auto_login(Page(), ME, "himalaya") == "not_submitted"
+
+
+@pytest.mark.parametrize(
+    "page, says",
+    [
+        (Page("Welcome\nContinue with email", ["Welcome"]), "the page shows: Welcome"),
+        (
+            Page(
+                f"Too many links sent to {ME}",
+                [f"Too many links sent to {ME}, see https://claude.ai/x#{'k' * 40}"],
+            ),
+            "Too many links sent to <e-mail>, see <link>",
+        ),
+        (Page(f"A link could not be sent to {ME}"), "shows no confirmation"),
+        (Page("", bot_check=True), "bot check"),
+    ],
+)
+def test_a_request_the_page_did_not_accept_is_not_called_sent(mbox, capsys, page, says):
+    """Regression: "Sent a login link" was printed right after the click, while
+    the page had refused the request and no mail ever came."""
+    assert browser._claude_auto_login(page, ME, "himalaya") == "submitted"
+    err = capsys.readouterr().err
+    assert says in err and "Sent a login link" not in err
+    assert ME not in err and "kkkk" not in err
+    assert not mbox.reads and not page.gotos
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Check your email",
+        "To continue, click the link sent to",
+        "We sent you a login link. Didn't get it? Try again",
+        "We've emailed you a secure link",
+    ],
+)
+def test_known_confirmations_are_accepted(mbox, text):
+    assert browser._claude_link_refused(Page(text), ME) == ""
 
 
 # --- cmd_anthropic_login: who submits the email for the assisted fallback -------

@@ -53,6 +53,12 @@ jobs = sys.modules["agent_login_jobs"]
 GL = ("gitlab-sdsc-admin", "gitlab-sdsc-glensk", "gitlab-sdsc-test")
 
 
+@pytest.fixture(autouse=True)
+def _github_is_checked_daily(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`github` stands for any ordinary single-account site in these tests."""
+    monkeypatch.setattr(al, "ON_DEMAND_SITES", al.ON_DEMAND_SITES - {"github"})
+
+
 def _entry(site: str, host: str, **kw: Any) -> dict:
     """A broker `sites` entry as an S1 broker advertises it."""
     return {

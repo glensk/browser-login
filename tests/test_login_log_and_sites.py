@@ -282,6 +282,7 @@ def test_auto_login_reads_the_link_from_the_configured_account(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_LOGIN_HIMALAYA_ACCOUNT", "epfl")
     monkeypatch.delenv("ANTHROPIC_LOGIN_MAIL_SENDERS", raising=False)
     monkeypatch.setattr(browser, "_claude_fill_email_and_continue", lambda p, e: True)
+    monkeypatch.setattr(browser, "_claude_link_refused", lambda p, e: "")
 
     def fake_baseline(himalaya, account=None, diag=None):
         calls.append(("baseline", account))

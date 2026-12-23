@@ -106,6 +106,7 @@ def fixture_env(monkeypatch):
     )
     monkeypatch.setattr(browser, "_claude_next_magic_link", next_link)
     monkeypatch.setattr(browser, "_claude_fill_email_and_continue", fill)
+    monkeypatch.setattr(browser, "_claude_link_refused", lambda p, e: "")
     monkeypatch.setattr(browser, "_claude_dismiss_consent", lambda page: None)
     monkeypatch.setattr(browser, "_claude_page_loading", lambda page: False)
     monkeypatch.setattr(browser, "_bring_to_front", lambda *a, **k: None)

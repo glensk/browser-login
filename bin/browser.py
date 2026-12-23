@@ -10119,6 +10119,68 @@ def _claude_fill_email_and_continue(page, email: str) -> bool:
         return False
 
 
+# What the login page says once it accepted the address. Matched on the text, not
+# on the click: a refused request leaves the form (or an error) on screen.
+_LINK_SENT_RE = re.compile(
+    r"check your (e-?mail|inbox)"
+    r"|\b(sent|e-?mailed)\b.{0,40}\b(link|e-?mail|code)\b"
+    r"|\b(link|e-?mail|code)\b.{0,40}\bsent (to|you)\b",
+    re.IGNORECASE,
+)
+# "could not be sent", "wasn't sent": the same words, the opposite meaning.
+_LINK_NOT_SENT_RE = re.compile(
+    r"(\b(not|cannot|unable|failed)|n[’']t)\b.{0,20}\b(send|sent)\b"
+    r"|\b(too many|error)\b",
+    re.IGNORECASE,
+)
+LINK_SENT_WAIT_S = 20.0
+# Visible alerts first, then the headings: the lines that say what went wrong.
+_LOGIN_PAGE_JS = """() => {
+  const vis = (e) => !!(e.offsetParent || e.getClientRects().length);
+  const pick = (sel) => [...document.querySelectorAll(sel)].filter(vis)
+    .map((e) => (e.innerText || '').trim()).filter(Boolean);
+  return {
+    text: document.body ? document.body.innerText : '',
+    notes: [...pick('[role=alert], [role=status], [aria-live=assertive]'), ...pick('h1, h2')],
+  };
+}"""
+
+
+def _login_page_note(notes: list[str], email: str) -> str:
+    """The page's own alert or heading, one short line without addresses, links
+    or long tokens."""
+    line = " ".join(" · ".join(dict.fromkeys(notes)).split())
+    line = line.replace(email, "<e-mail>")
+    line = re.sub(r"\S+@\S+", "<e-mail>", line)
+    line = re.sub(r"https?://\S+", "<link>", line)
+    line = re.sub(r"[A-Za-z0-9_+/=-]{24,}", "<token>", line)
+    return line[:160]
+
+
+def _claude_link_refused(page, email: str) -> str:
+    """After the click: '' once the page says the mail was sent, else why not, in
+    the page's words. Only looks — never clicks again, never answers a check."""
+    deadline = time.monotonic() + LINK_SENT_WAIT_S
+    notes: list[str] = []
+    while True:
+        try:
+            got = page.evaluate(_LOGIN_PAGE_JS)
+        except Exception:  # pylint: disable=broad-exception-caught
+            got = None  # mid-navigation: look again
+        if isinstance(got, dict):
+            notes = [str(n) for n in got.get("notes") or []]
+            for line in str(got.get("text") or "").splitlines():
+                if _LINK_SENT_RE.search(line) and not _LINK_NOT_SENT_RE.search(line):
+                    return ""
+        if time.monotonic() >= deadline:
+            break
+        page.wait_for_timeout(1000)
+    if _page_challenged(page):
+        return "the page shows a bot check"
+    note = _login_page_note(notes, email)
+    return f"the page shows: {note}" if note else "the page shows no confirmation"
+
+
 # --- himalaya: read the magic-link email to fully automate login -------------
 # The login email contains a DIRECT https://claude.ai/magic-link#<token>:<b64email>
 # whose credential is in the URL FRAGMENT (#…) — HTTP redirects drop fragments, so
@@ -10625,8 +10687,9 @@ def _claude_auto_login(  # pylint: disable=too-many-locals,too-many-statements
     open the link in the shared browser (the SPA reads the #token and signs in).
     No password, no manual code.
 
-    Returns "ok" (logged in), "submitted" (the email form was submitted — a
-    link is on its way — but login did not complete) or "not_submitted"
+    Returns "ok" (logged in), "submitted" (the email form was submitted, so
+    never submit it again, but login did not complete: the page did not confirm
+    the request, or no usable link came) or "not_submitted"
     (nothing was requested: bad allow-list, no baseline, or the form failed).
 
     Three guards against opening someone else's link (login CSRF, tp#490):
@@ -10668,6 +10731,13 @@ def _claude_auto_login(  # pylint: disable=too-many-locals,too-many-statements
             file=sys.stderr,
         )
         return "not_submitted"
+    refused = _claude_link_refused(page, email)
+    if refused:
+        print(
+            f"  The login page did not confirm a login link: {refused}.",
+            file=sys.stderr,
+        )
+        return "submitted"
     print(
         f"  Sent a login link to {email}; reading it via himalaya"
         f"{f' (account {account})' if account else ' (default account)'}…",

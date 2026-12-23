@@ -226,9 +226,12 @@ ASSISTED_FLOW = "assisted"
 # 2026-10-11: MyFRITZ's Keycloak session lasts 10 h — a daily ✅ would be
 # stale by the evening). `-c` neither checks nor logs them in.
 # tp#3651 (2026-12-23): also logins no script or job uses — immich (its server
-# is switched off, tp#183), abs-albert, aurral. Vault items, sessions and
-# quarantines are untouched; to have one checked again, take it out here.
-ON_DEMAND_SITES = frozenset({"myfritz", "immich", "abs-albert", "aurral"})
+# is switched off, tp#183), abs-albert, aurral, github (work goes through `gh`),
+# zoho-desk (its API). Vault items, sessions and quarantines are untouched; to
+# have one checked again, take it out here.
+ON_DEMAND_SITES = frozenset(
+    {"myfritz", "immich", "abs-albert", "aurral", "github", "zoho-desk"}
+)
 # One id per agent-login run: a site's failed checks count as two in a row
 # only from two different runs (agent_login_state.record_check, WS1b O10).
 RUN_ID = f"{os.getpid()}-{int(time.time())}"
