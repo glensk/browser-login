@@ -21,7 +21,8 @@ __pycache__/
 .venv/
 venv/
 env/
-.python-version
+# Tracked on purpose (a user-wide gitignore often hides it)
+!.python-version
 
 # General Secrets & Logs — never commit values; allow templates explicitly
 .env
