@@ -16328,6 +16328,44 @@ def _broker_password_shown(page) -> bool:
         return False
 
 
+# How long a sentinel must stay when the page stores no session of the item.
+BROKER_SHELL_HOLD_S = 8.0
+
+
+def _broker_session_stored(page, entry: dict) -> bool | None:
+    """One of the item's ``storage_keys`` for the page's origin holds a value
+    (never read out); None when the item declares none there or the storage
+    cannot be read."""
+    try:
+        keys = (entry.get("storage_keys") or {}).get(_url_origin(page.url))
+        if not keys:
+            return None
+        return bool(
+            page.evaluate(
+                "keys => keys.some(k => !!(localStorage.getItem(k)"
+                " || sessionStorage.getItem(k)))",
+                list(keys),
+            )
+        )
+    except Exception:  # pylint: disable=broad-exception-caught
+        return None
+
+
+def _broker_sentinel_holds(page, sentinel: str, entry: dict) -> bool:
+    """False when a sentinel just seen belongs to the shell a LOGGED-OUT app
+    paints before it goes to its login page (Kavita's side nav, 1-4 s): the
+    page stores no session of the item and, within ``BROKER_SHELL_HOLD_S``,
+    the sentinel goes or a password field shows. No wait when a session is
+    stored or the item declares no storage keys."""
+    for _ in range(int(BROKER_SHELL_HOLD_S * 4)):
+        if _broker_session_stored(page, entry) is not False:
+            return True
+        if _broker_password_shown(page) or not _sentinel_shown(page, sentinel):
+            return False
+        page.wait_for_timeout(250)
+    return True
+
+
 def _broker_own_origins(entry: dict) -> list[str]:
     """The site's own origins for the Access rule: fill origins, the check
     and login pages' origins and the proof origins."""
@@ -16415,8 +16453,11 @@ def _broker_probe_page(  # pylint: disable=too-many-return-statements
             return not on_origin(p) and _broker_password_shown(p)
 
         if _broker_wait_sentinel(page, str(sentinel), on_origin, logged_out):
-            # The sentinel may have shown while a redirect was under way.
-            if not on_origin(page):
+            # The sentinel may have shown while a redirect was under way, or
+            # in the shell an SPA paints before it sends you to its login.
+            if not on_origin(page) or not _broker_sentinel_holds(
+                page, str(sentinel), entry
+            ):
                 return PROOF_INVALID
             _broker_note_session_left(page, entry)
             return PROOF_VALID

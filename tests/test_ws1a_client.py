@@ -744,6 +744,52 @@ def test_probe_records_the_final_origin() -> None:
     assert browser._RESULT["origin_ok"] is False
 
 
+@pytest.mark.parametrize(
+    "stored, shell_looks, want",
+    [
+        (False, 3, "invalid"),  # the shell goes away: logged out
+        (False, 10_000, "valid"),  # it stays: the key list may be outdated
+        (True, 10_000, "valid"),
+    ],
+)
+def test_a_logged_out_apps_boot_shell_is_no_login(
+    monkeypatch: pytest.MonkeyPatch, stored: bool, shell_looks: int, want: str
+) -> None:
+    """Kavita paints its side nav (the sentinel) for a second or more before it
+    sends a logged-out visitor to /login: the check reported "logged in"."""
+    entry = {
+        "site": "reader",
+        "check_url": "https://reader.example/home",
+        "logged_in_selector": "app-side-nav",
+        "storage_keys": {"https://reader.example": ["reader-user"]},
+    }
+    looks = iter(range(100_000))
+    monkeypatch.setattr(browser, "_broker_wait_sentinel", lambda *_a: True)
+    monkeypatch.setattr(
+        browser, "_sentinel_shown", lambda *_a: next(looks) < shell_looks
+    )
+
+    class _P:
+        url = "https://reader.example/home"
+
+        def wait_for_timeout(self, _ms: float) -> None:
+            pass
+
+        def query_selector_all(self, _sel: str) -> list[Any]:
+            return []
+
+        def evaluate(self, _js: str, keys: list[str]) -> bool:
+            assert keys == ["reader-user"]
+            return stored
+
+    page = _P()
+    browser._BG_STATUS[id(page)] = 200
+    try:
+        assert browser._broker_probe(page, entry) == want
+    finally:
+        browser._BG_STATUS.pop(id(page), None)
+
+
 # ---------------------------------------------------------------------------
 # review round 2 (N1, minor a-c, -V)
 # ---------------------------------------------------------------------------

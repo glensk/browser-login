@@ -289,6 +289,10 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   `page_state.await_sentinel` (every match, any visible) — never
   `wait_for_selector(state="visible")`, which sees the first match only; a
   blank, unrendered page is `indeterminate`, never "still on the login page".
+  The client's proof does not trust a sentinel at first sight when the page
+  holds none of the item's `storage_keys` (`_broker_sentinel_holds`): Kavita
+  paints its side nav for 1-4 s before it sends a logged-out visitor to
+  `/login`, which passed as "logged in" (2026-12).
   Every broker launch clears the profile's HTTP cache (`clear_http_cache`) and
   the client's proof/storage tabs bypass it (`_broker_bypass_cache`): a stale
   cached SPA `index.html` after an app upgrade imports chunks the server no
