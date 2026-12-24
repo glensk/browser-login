@@ -1,7 +1,8 @@
 """Where another code repo's checkout is on this host: the one adapter to coderoot.
 
-This repo reaches into two others: mydotfiles (``safari.py``, ``log-ts.py``,
-``credctl.py``, ``secret-broker-client.py``, ``tools/vault-touchid``) and decide
+This repo reaches into others by id: credentials (``credctl.py``,
+``secret-broker-client.py``, ``tools/vault-touchid``), mac-services
+(``safari.py``), mac-regular-running-tasks (``log-ts.py``) and decide
 (``config/edge.json``). Code repos leave the vault one at a time for
 ``$CODE_ROOT/<host>/<owner>/<repo>``. When the host installs the stdlib-only
 coderoot resolver read-only at ``~/.local/lib/coderoot/coderoot.py``, it reads
@@ -114,7 +115,7 @@ def resolved(repo_id: str, *, pinned: bool = False) -> Path | None:
 
 def repo_dir(repo_id: str, legacy: str, *, pinned: bool = False) -> Path:
     """`repo_id`'s checkout: :func:`resolved`, else :data:`LEGACY_BASE` / `legacy`
-    (the vault key, e.g. ``home/mydotfiles``)."""
+    (the vault key, e.g. ``home/mac-services``)."""
     found = resolved(repo_id, pinned=pinned)
     return found if found is not None else LEGACY_BASE / legacy
 

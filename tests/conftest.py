@@ -23,7 +23,7 @@ import pytest
 
 _DENIED = frozenset({"security", "op", "himalaya"})
 
-# Other repos' checkouts (mydotfiles, decide) resolve the legacy way
+# Other repos' checkouts (credentials, mac-services, …) resolve the legacy way
 # (repo_resolver.py), so module constants computed at import and every child
 # process see a fixed layout, never this host's code-root registry.
 # tests/test_repo_resolver.py removes the variable for the resolver's own tests.

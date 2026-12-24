@@ -21,6 +21,7 @@ from hypothesis import strategies as st
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
+import repo_resolver  # noqa: E402
 from broker import masker, variants  # noqa: E402
 
 STAR = b"*"
@@ -235,15 +236,23 @@ def test_whitespace_never_yields_short_or_empty_patterns(lead, core, trail):
 
 
 # ---------------------------------------------------------------------------
-# parity with the shared policy in mydotfiles (tp#818 M1)
+# parity with the shared policy in the credentials repo (tp#818 M1)
 # ---------------------------------------------------------------------------
 
-SHARED = Path(
-    os.environ.get(
-        "SECRET_PATTERNS_PY",
-        str(Path.home() / "obsidian/42-Git/home/mydotfiles/bin/secret_patterns.py"),
-    )
-)
+
+def _shared_path() -> Path:
+    """The real checkout's secret_patterns.py (conftest switches the resolver
+    off for the suite; only this read-only lookup turns it on again)."""
+    env = os.environ.get("SECRET_PATTERNS_PY")
+    if env:
+        return Path(env)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv(repo_resolver.OFF_ENV, raising=False)
+        root = repo_resolver.repo_dir("credentials", "home/credentials")
+    return root / "bin/secret_patterns.py"
+
+
+SHARED = _shared_path()
 CORPUS = [
     "correct-horse-battery",
     'it\'s a $ecret, "quoted"\\',

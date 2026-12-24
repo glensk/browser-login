@@ -1,6 +1,6 @@
 """tp#3431 B8: the outcome reports of the browser-login launchd jobs.
 
-Under mydotfiles ``bin/log-ts.py`` a job's environment carries
+Under mac-regular-running-tasks' ``log-ts.py`` a job's environment carries
 ``JOB_OUTCOME_FILE``; each job writes ONE line ``<outcome> <summary>`` there
 (`job_outcome.report`). Pinned here, every report point with a temp file:
 `agent-login.py` -c / -R / -k / -S, `bin/access_sweep.py -A -q -S` (through

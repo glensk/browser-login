@@ -50,7 +50,7 @@ closed enum, ``GATE_CODES``; in the other modes the code mode
 ``agent_script`` WOULD answer). An unknown gate refuses the secret reads
 (``BadSecretGate``).
 
-A credential rotation (mydotfiles ``credctl rotate``) writes ``agent_hold =
+A credential rotation (credentials' ``credctl rotate``) writes ``agent_hold =
 <txid>`` on the login copies it is about to change: the item is ``held`` (a
 skip, never a failure) until the field is removed; a malformed value holds
 too (fail closed). ``secret()`` of a held item raises ``Held``.
@@ -236,7 +236,7 @@ HELD_SECRET = "held by a credential rotation"
 DUPLICATE_SECRET_ID = "duplicate secret id"
 KIND_SECRET = "secret"
 KIND_LOGIN = "login"
-# tp#965 S3: a rotation's transaction id (mydotfiles cred_lib.journal.TXID_RE)
+# tp#965 S3: a rotation's transaction id (credentials' cred_lib.journal.TXID_RE)
 # in `agent_hold`; any other non-empty value holds the item too (fail closed).
 TXID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$")
 HOLD_MALFORMED = "malformed"

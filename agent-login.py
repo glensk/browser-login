@@ -86,10 +86,10 @@ without a sentinel, changed since its promotion or flagged by the onboarding
 review, and never retries after the password may have been sent. Adding a
 site: README "Adding a site to the broker".
 
-A credential rotation (mydotfiles credctl) holds its sites: ⏸ held (rotation
+A credential rotation (credentials' credctl) holds its sites: ⏸ held (rotation
 TXID) — never logged in, never a failure mail, re-checked later. The old -f
 (password length + hash) is gone (tp#965, it was a password oracle): compare
-a password with `credctl.py check -T` in mydotfiles.
+a password with `credctl.py check -T` in the credentials repo.
 
 Fill-only items (`agent_fill_only = true`, tp#1082): the broker never logs in
 with them, so they get no ✅/❌ row and are never checked, promoted or tested;
@@ -4974,7 +4974,7 @@ def safari_dry_run(site: str, recipe: alsafari.Recipe) -> int:
     if missing:
         print(
             f"ℹ️ {site}: safari.py lacks {', '.join(sorted(missing))} — -L would only "
-            "import a session Safari already holds (mydotfiles specs)"
+            "import a session Safari already holds (repo mac-services)"
         )
     else:
         print(f"ℹ️ {site}: safari.py offers every feature the recipe needs")
@@ -5295,7 +5295,7 @@ def _safari_stop(
     `safari_timeout`: the Mac was too slow to tell (tp#2775)."""
     stop, missing = alsafari.feature_stop(call, need)
     if stop == "safari_py_outdated":
-        print(f"   safari.py lacks: {', '.join(sorted(missing))} (mydotfiles specs)")
+        print(f"   safari.py lacks: {', '.join(sorted(missing))} (repo mac-services)")
     if not stop and status:
         stop = alsafari.status_stop(call)
     if stop == "safari_timeout":

@@ -1136,7 +1136,7 @@ def test_safari_py_bin_ignores_env_and_path_outside_pytest(
     fake = tmp_path / "safari.py"
     fake.write_text("#!/bin/sh\nexit 0\n")
     fake.chmod(0o700)
-    real = tmp_path / "mydotfiles-safari.py"
+    real = tmp_path / "owner-safari.py"
     real.write_text("#!/bin/sh\nexit 0\n")
     real.chmod(0o700)
     monkeypatch.setattr(s, "DEFAULT_SAFARI_PY", real)

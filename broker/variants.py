@@ -1,6 +1,6 @@
 """Variant policy: the byte patterns a secret value may show up as in output.
 
-Vendored, pure-stdlib copy of the shared policy in mydotfiles'
+Vendored, pure-stdlib copy of the shared policy in credentials'
 ``bin/secret_patterns.py`` (``secret_variants`` / ``VARIANT_POLICY_VERSION``,
 tp#818). It is vendored, not imported, because the root-owned install must
 never import from a user-writable path; ``tests/test_masker.py`` keeps the two

@@ -408,7 +408,7 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
 - **Credential rotation safety (tp#965, `PLAN_cred-broker-rotation.md`)**: the
   broker has NO password oracle — never add an op, report field or CLI that
   answers a secret's length, a hash or any comparison of it (`fingerprint`
-  answers `removed`; comparisons are mydotfiles `credctl.py check -T`). An
+  answers `removed`; comparisons are credentials' `credctl.py check -T`). An
   item in BOTH the login and the secrets collection is refused on both sides
   by its OWN `collectionIds` (`vault.collection_membership`, unreadable =
   refused too), never by its fields or name; the onboarding review calls that
@@ -586,7 +586,7 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
       was sent: retry later, at a lower load.
     - In the keep-alive a timeout before the password is a skip: no
       notification, and it does not count towards the 3 unproven runs.
-  - **safari.py is pinned** to mydotfiles' `bin/safari.py`; `SAFARI_PY_BIN` and
+  - **safari.py is pinned** to mac-services' `bin/safari.py`; `SAFARI_PY_BIN` and
     a PATH lookup are honoured only inside pytest (`in_test_mode`).
   - **Credentials:** a credential step runs once. A failure after one
     quarantines (`-Q` releases it).
@@ -683,7 +683,7 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   counting new ones (tp#1059); those raw names are compared, never printed.
 - **What agents can use** = `agent-login.py -A` (the file
   `~/.local/state/agent-login/agents.md`, refreshed by `-S` every 30 min and by
-  every `agent-login.py` run; a SessionStart hook in mydotfiles' Claude
+  every `agent-login.py` run; a SessionStart hook in agent-harness' Claude
   settings prints it into each session).
 - **No Cloudflare Access team session in the shared browser (tp#1466)**: a
   cookie on or under `cloudflareaccess.com` (`broker/access_team.py`; a

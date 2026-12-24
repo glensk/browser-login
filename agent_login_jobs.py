@@ -40,18 +40,23 @@ def job_python() -> str:
     return sys.executable
 
 
-# tp#1963: every LaunchAgent runs under mydotfiles' log-ts.py (`repos path
-# mydotfiles` + bin/log-ts.py, through repo_resolver), which stamps
-# each log line and keeps each run's CPU and wall time in
+# tp#1963: every LaunchAgent runs under mac-regular-running-tasks' log-ts.py
+# (`repos path mac-regular-running-tasks` + log-ts.py, through repo_resolver),
+# which stamps each log line and keeps each run's CPU and wall time in
 # ~/.local/state/job-cpu/<label>.json (decide's routing page colours a job by
 # its CPU). Started by the job's own interpreter (tp#947: no `env python3`);
-# where it does not exist the job runs unwrapped.
-LOG_TS = repo_resolver.repo_dir("mydotfiles", "home/mydotfiles") / "bin/log-ts.py"
+# where it does not exist `install_daily` installs nothing.
+LOG_TS = (
+    repo_resolver.repo_dir(
+        "mac-regular-running-tasks", "home/mac-regular-running-tasks"
+    )
+    / "log-ts.py"
+)
 
 
 def log_ts_prefix(python: str) -> tuple[str, ...]:
     """The ProgramArguments in front of a job's own command: `python
-    log-ts.py --`, or nothing when log-ts.py is not installed."""
+    log-ts.py --`, or nothing (`-P` only) when log-ts.py is not installed."""
     return (python, str(LOG_TS), "--") if LOG_TS.is_file() else ()
 
 
@@ -361,10 +366,15 @@ def install_daily() -> int:
     sweep, Safari keep-alive) as ONE transaction: on any failure every label it touched
     is booted out, the previous plist files are restored and the agents
     that were loaded before are loaded again — never a partial set. The jobs
-    home-manager owns (`HM_OWNED`) are left alone."""
+    home-manager owns (`HM_OWNED`) are left alone. Without log-ts.py (`LOG_TS`)
+    nothing is installed."""
     for label in sorted(HM_OWNED):
         print(f"⏭ skipped {label}: home-manager owns it (infra/nix-config launchd)")
     jobs = managed_plists()
+    if jobs and not LOG_TS.is_file():
+        owner = repo_resolver.hint("mac-regular-running-tasks")
+        print(f"❌ log-ts.py is missing in {owner} — nothing installed")
+        return 1
     before = {label: _loaded(label) for label, _t, _w in jobs}
     backups: dict[str, str | None] = {}
     for label, _text, _what in jobs:

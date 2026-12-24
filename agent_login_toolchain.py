@@ -3,7 +3,7 @@
 Two read-only checks for `agent-login.py` (WS1b, PLAN_ws1b-durability.md D9).
 Each gives a one-line ❌ with the exact fix, or nothing:
 
-* **vault-touchid** (mydotfiles ``tools/vault-touchid``, the Touch ID helper
+* **vault-touchid** (credentials' ``tools/vault-touchid``, the Touch ID helper
   behind ``broker-add.py``) pins the sha256 of python3, node and the bitwarden
   CLI it may run. After a uv or Nix update its pins point at a removed or
   changed binary, and every vault write fails with "bw status (pinned CLI)
@@ -17,8 +17,8 @@ Each gives a one-line ❌ with the exact fix, or nothing:
   distribution installed from a local path or VCS (``direct_url.json``) is
   named, never put into the command.
 
-The automatic remedy (rebuild, re-sync) belongs to mydotfiles' brew
-maintenance (spec M3); this module never runs a build or an install.
+A stale build is also rebuilt after every home-manager switch by credentials'
+``bin/vault-touchid-refresh.py``; this module never runs a build or an install.
 Stdlib only, no subprocess, no network.
 """
 
@@ -36,9 +36,9 @@ import repo_resolver
 
 STAMP_HEADER = "# vault-touchid build stamp v1"
 VAULT_TOUCHID_STAMP = Path.home() / ".local" / "libexec" / "vault-touchid.stamp"
-#: vault-touchid's build script in the mydotfiles checkout (`repos path mydotfiles`).
+#: vault-touchid's build script in the credentials checkout (`repos path credentials`).
 VAULT_TOUCHID_BUILD = (
-    repo_resolver.repo_dir("mydotfiles", "home/mydotfiles")
+    repo_resolver.repo_dir("credentials", "home/credentials")
     / "tools/vault-touchid/build.sh"
 )
 # The stable names vault-touchid's build.sh pins through: the uv-managed default

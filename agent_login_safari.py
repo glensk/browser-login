@@ -3,7 +3,7 @@
 Albert, 2026-10-11: the assisted logins (galaxus-de, notion, openai, slack and
 the Safari marketplace sites) are done by agents in his Safari — never a
 `-g` to-do for him. `agent-login.py -L SITE` drives his Safari through
-mydotfiles' ``safari.py`` (credentials come from the login broker's
+mac-services' ``safari.py`` (credentials come from the login broker's
 ``safari_fill`` op for items Albert opted in, else from his unlocked
 Vaultwarden tab — never through this process's argv or output), then copies
 the session into the shared Chromium (``browser.py import-safari``).
@@ -44,8 +44,8 @@ Safety rules (each one tested):
   it only when the run says why, never while the site may still verify.
 * safari.py's free text (page text, candidates, error messages) is never
   stored or printed: only fixed codes, validated hosts and booleans leave.
-* safari.py is the fixed mydotfiles path (``DEFAULT_SAFARI_PY``: the
-  mydotfiles checkout from the code-root registry at its fixed home path,
+* safari.py is the fixed mac-services path (``DEFAULT_SAFARI_PY``: the
+  mac-services checkout from the code-root registry at its fixed home path,
   else the legacy vault path; see ``repo_resolver``); neither
   ``$SAFARI_PY_BIN``, ``XDG_CONFIG_HOME`` nor ``PATH`` can redirect a
   credential step outside a pytest run (``PYTEST_CURRENT_TEST``).
@@ -104,10 +104,10 @@ if TYPE_CHECKING:
     from agent_login_sms import PhoneSms
 
 SAFARI_PY_ENV = "SAFARI_PY_BIN"
-# mydotfiles' bin/safari.py (`repos path mydotfiles`); `pinned`: the registry at
+# mac-services' bin/safari.py (`repos path mac-services`); `pinned`: the registry at
 # its fixed home path, so no environment variable can redirect it.
 DEFAULT_SAFARI_PY = (
-    repo_resolver.repo_dir("mydotfiles", "home/mydotfiles", pinned=True)
+    repo_resolver.repo_dir("mac-services", "home/mac-services", pinned=True)
     / "bin/safari.py"
 )
 # Local, private (0600, outside the public repo): per site the vault item when
@@ -1488,7 +1488,7 @@ def in_test_mode() -> bool:
 
 
 def safari_py_bin() -> str | None:
-    """safari.py: mydotfiles' bin (``DEFAULT_SAFARI_PY``); None if it is not
+    """safari.py: mac-services' bin (``DEFAULT_SAFARI_PY``); None if it is not
     an executable file (the caller stops loudly: ``safari_py_missing``).
     ``$SAFARI_PY_BIN`` and a PATH lookup are honoured ONLY in `in_test_mode`:
     an agent's credential step never runs an executable chosen by its

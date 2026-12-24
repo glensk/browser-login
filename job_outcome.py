@@ -1,6 +1,6 @@
 """Per-run outcome report for the job wrapper ``log-ts.py`` (tp#3431 B8).
 
-Under mydotfiles ``bin/log-ts.py`` a launchd job's environment carries
+Under mac-regular-running-tasks' ``log-ts.py`` a launchd job's environment carries
 ``JOB_OUTCOME_FILE=<private 0600 file>``; the wrapper reads ONE line
 ``<outcome> <summary>`` from it after the job exits and keeps it in the job's
 run record (``ldjobs`` shows it). The contract (log-ts.py, tp#3430 B2):

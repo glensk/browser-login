@@ -616,11 +616,29 @@ def test_refresh_pass_is_off_while_the_daily_job_is(
 
 
 @pytest.fixture
-def b71_owned(monkeypatch: pytest.MonkeyPatch) -> None:
+def b71_owned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """tp#3152 B69 hands every agent-login job to home-manager, so -I/-U manage
     none; the transaction machinery is exercised with the pre-B69 set (only the
-    Console balance home-manager's)."""
+    Console balance home-manager's) and a log-ts.py that exists."""
     monkeypatch.setattr(jobs, "HM_OWNED", frozenset({jobs.CONSOLE_BALANCE_LABEL}))
+    log_ts = tmp_path / "owner" / "log-ts.py"
+    log_ts.parent.mkdir()
+    log_ts.write_text("")
+    monkeypatch.setattr(jobs, "LOG_TS", log_ts)
+
+
+@pytest.mark.usefixtures("b71_owned")
+def test_install_without_log_ts_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regression: with log-ts.py missing from its owner repo, -I installed jobs
+    that ran without it instead of stopping."""
+    monkeypatch.setattr(jobs, "LOG_TS", tmp_path / "missing.py")
+    monkeypatch.setattr(jobs, "_plist_path", lambda label: tmp_path / f"{label}.plist")
+    monkeypatch.setattr(jobs, "_launchctl", lambda *a: pytest.fail(f"launchctl {a}"))
+    assert jobs.install_daily() == 1
+    assert "mac-regular-running-tasks" in capsys.readouterr().out
+    assert not list(tmp_path.glob("*.plist"))
 
 
 def test_home_manager_owns_every_job_since_b69(
@@ -739,7 +757,7 @@ def test_every_job_runs_under_log_ts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """tp#1963: each LaunchAgent starts `log-ts.py --` with its own absolute
-    interpreter (tp#947), then its own command unchanged; without log-ts.py
+    interpreter (tp#947), then its own command unchanged; without log-ts.py (`-P`)
     the job runs unwrapped."""
     import plistlib  # pylint: disable=import-outside-toplevel
 

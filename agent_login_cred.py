@@ -1,6 +1,6 @@
 """Credentials stored in two or more places — agent-login.py's credctl section (tp#991).
 
-Reads ONLY mydotfiles credctl's daily state file
+Reads ONLY the daily state file of credentials' credctl
 (``~/.local/state/credctl/check-latest.json``, written by ``credctl.py check
 -e -w``; ``$CREDCTL_STATE_FILE`` overrides it) — the envelope::
 
@@ -47,10 +47,10 @@ VERSION = 1
 STALE_S = 36 * 3600
 STARTED_GRACE_S = 3600
 MAX_LOCATIONS = 64
-#: mydotfiles' bin (`repos path mydotfiles`).
-MYDOTFILES_BIN = repo_resolver.repo_dir("mydotfiles", "home/mydotfiles") / "bin"
-DAILY = str(MYDOTFILES_BIN / "credctl-daily.sh")
-CREDCTL = str(MYDOTFILES_BIN / "credctl.py")
+#: credentials' bin (`repos path credentials`).
+CREDENTIALS_BIN = repo_resolver.repo_dir("credentials", "home/credentials") / "bin"
+DAILY = str(CREDENTIALS_BIN / "credctl-daily.sh")
+CREDCTL = str(CREDENTIALS_BIN / "credctl.py")
 
 ATTEMPTS = frozenset({"started", "completed", "failed", "timeout"})
 EQUAL, UNCOMPARED = "equal", "uncompared"

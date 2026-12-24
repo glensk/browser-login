@@ -13,7 +13,7 @@ LOCAL_PEERCRED. One JSON request per connection, newline-terminated, at most
   {"op": "logout", "site": "X"}   delete the broker's own profile for X
   {"op": "fingerprint", ...}      REMOVED (tp#965: it was a password oracle):
                                   answers {"ok": false, "error": "removed"};
-                                  compare with mydotfiles credctl.py check -T
+                                  compare with credentials' credctl.py check -T
   {"op": "forget", "site": "X"}   WS3 removal: X's limiter key + bindings
                                   (an orphan group key too), identity guard,
                                   profile and failure screenshot - only when
@@ -39,7 +39,7 @@ broker, the page's value never leaves the page):
                                   blocks X's challenges 1 h, then 6 h, the
                                   3rd in 7 days until install.sh -r X
 
-Credential rotation (tp#965; mydotfiles ``credctl rotate``, peer uid
+Credential rotation (tp#965; credentials' ``credctl rotate``, peer uid
 ``--allow-uid`` only):
 
   {"op": "rotation_lease", "txid": "20261013T120000Z-a1b2c3",
@@ -1720,7 +1720,7 @@ def _err(code: str, detail: str = "") -> dict[str, Any]:
 # tp#965 S1: what an old client asking for the removed `fingerprint` op gets.
 FINGERPRINT_REMOVED = (
     "the fingerprint op was removed (it was a password oracle): compare with "
-    "credctl.py check -T in mydotfiles"
+    "credctl.py check -T in the credentials repo"
 )
 
 # ---------------------------------------------------------------------------

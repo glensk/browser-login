@@ -1,6 +1,6 @@
 """Register every value the ``secret`` op hands out with the secretkeeper.
 
-The secretkeeper (mydotfiles ``bin/secret-broker.py``, LaunchDaemon
+The secretkeeper (credentials' ``bin/secret-broker.py``, LaunchDaemon
 ``com.albert.secret-broker``) holds the value inventory the out-of-session
 scanners (``secret-leak-tripwire.py``, ``transcript-secret-scan.py``,
 ``secret-check-index.py``) match against. Before the login broker answers a

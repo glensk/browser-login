@@ -136,10 +136,10 @@ CODE_TEXT = {
         "Safari is not running, or JavaScript from Apple Events is off"
     ),
     "safari_py_missing": (
-        "safari.py is not installed in mydotfiles' bin"
-        " (`repos path mydotfiles` + /bin/safari.py)"
+        "safari.py is not installed in mac-services' bin"
+        " (`repos path mac-services` + /bin/safari.py)"
     ),
-    "safari_py_outdated": "safari.py lacks a feature this login needs (mydotfiles)",
+    "safari_py_outdated": "safari.py lacks a feature this login needs (repo mac-services)",
     "safari_tab_moved": "the Safari login tab left the recipe's hosts — stopped",
     "safari_no_recipe": "no Safari login recipe for this site",
     "safari_flush_timeout": "Safari did not write the new session to disk in time",

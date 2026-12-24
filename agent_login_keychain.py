@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 import time
 from collections.abc import Callable
@@ -50,12 +49,12 @@ def safe_name(name: str) -> str:
 
 
 def _scrub_client() -> str | None:
-    """mydotfiles' secret-broker client (the leak detector the hooks use)."""
+    """credentials' secret-broker client (the leak detector the hooks use), never
+    one found on PATH; None (the strict shape rule masks more) when it is absent."""
     for cand in (
         os.environ.get("SECRET_BROKER_CLIENT"),
-        shutil.which("secret-broker-client.py"),
         str(
-            repo_resolver.repo_dir("mydotfiles", "home/mydotfiles")
+            repo_resolver.repo_dir("credentials", "home/credentials")
             / "bin/secret-broker-client.py"
         ),
     ):

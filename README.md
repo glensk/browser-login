@@ -37,7 +37,7 @@ shipping its own brittle auth flow.
 | Python ≥ 3.10 + `uv`    | runtime (`uv` auto-creates the venv on first run) | yes       |
 | Playwright + Chromium   | the browser itself (`playwright install chromium`) | yes       |
 | `himalaya`              | full-auto claude.ai magic-link login (reads the email) | optional |
-| mydotfiles `safari.py`  | `-L` Safari logins; `-L SITE -s` also needs its `-o` (open a URL in a new tab, capability `open`) | for `-L` |
+| mac-services `safari.py` | `-L` Safari logins; `-L SITE -s` also needs its `-o` (open a URL in a new tab, capability `open`) | for `-L` |
 | `op` (1Password CLI)    | legacy: only the human-only `login-cscs-assisted` / `cscs-store-creds`; never an unattended login | no (not in use) |
 
 `playwright`, `pyotp`, `requests` and `websockets` (raw-CDP tab probe) are declared in `pyproject.toml`. You don't
@@ -789,8 +789,8 @@ item, `agent-login.py` shows the reason):
 | `agent_no_submit`          | `true` (default `false`): the broker's login NEVER asks for this item's secret, so it never types or submits its password — a login answers `submit_disabled` (phase `vault`, nothing reserved); a still-valid broker profile is exported as before. For IdPs whose bot check rejects the headless broker (every submit risks a vendor lock): agents use Albert's session there (Safari import, `agent-login.py -g SITE` in the window), and `agent-login.py` shows the site as your login. Built in, and not lifted by `false`: the sites `galaxus` and `galaxus-de` (`vault.NO_SUBMIT_SITES`) and every item with a fill origin on a Digitec Galaxus domain (`vault.NO_SUBMIT_DOMAINS`, whatever the item is called). The secret ops (`secret-run`) never expose such an item either.                                 |
 | `agent_max_session_days`   | Whole days (1–365), only together with `agent_fresh_login = true`: renew the session with a fresh login once the last proven fresh broker login is this many days old, while the session still works. For servers that end a session a fixed time after its login however much it is used — Calibre-Web Automated: 31 days, so set `28` (the daily check then has 3 days to succeed). The age counts from this client's last PROVEN fresh broker login (`~/.cache/claude-browser/session-age/SITE.json`, written once a fresh broker login was injected and verified); with none on record, from the first check that saw the session — a lost or unreadable record means "age unknown", never a renewal loop. One renewal attempt per 20 h at most (claimed under a per-site lock before it starts), whatever its outcome. `browser.py login` and `agent-login.py -c` renew under the usual gates (pending, quarantined, locked … → only a note); a failed renewal keeps the working session (exit 0, `renewal: failed` in the result record). |
 | `agent_login_mode`         | `password` (default) or `username-only`: the item's USERNAME alone is the credential (Mullvad's account number, no password on the item). The broker types it into the login form's only field (a masked one like Mullvad's `input[type=password][name=account_number]`, else a username / account-number field) and submits it under every password rule: tripwire armed first, buttons read fail-closed, submit marker right before the click, proof by the sentinel; same attempt / limiter / quarantine semantics. A form that asks for more (a password too) gets nothing typed (`recipe`, not submitted). Such a username is a secret: masked in diagnostics (also when the page shows it in groups), no failure screenshot is ever taken, no report shows its length or a hash, a page that submits it by itself is marked submitted before the request leaves and never submitted twice, and the secret ops (`secret-run`) never expose an item that carries this field. Only for sites on the generic recipe. An item without a password in `password` mode now fails with `no_password` ("set agent_login_mode=username-only, or check the item / the collection permission"), a username-only item without a username with `no_username`. |
-| `agent_safari_fill`        | `true` (default `false`; any other value refuses the item): the broker's `safari_fill` op may hand this item's username / password, or its TOTP code, to Albert's uid so an agent fills it into his own Safari (`safari.py -L`) — only for one of the item's fill origins, only while the console is unlocked and used within 15 min, rate-limited (10/h per item, 15 distinct items a day), leak-registered and audited. No-submit items may opt in, username-only items never. Set it with mydotfiles `broker-add.py` (Touch ID approval). Threat model: it contains accidental leaks and shrinks exposure from the whole unlocked vault tab to the opted-in items; it is no barrier against a hostile process running as Albert. |
-| `agent_fill_only`          | `true` (default `false`; any other value refuses the item): a FILL-ONLY item (tp#1082) — the broker never logs in, checks, probes, challenges, schedules or exports it; every such op answers `fill_only` (a skip: no limiter charge, quarantine or failure mail), and only `safari_fill` serves it (it implies `agent_safari_fill`). It needs only `agent_fill_origins` (required): no check URL or sentinel, because nothing is ever proven logged in; check / login / cookie / storage / identity fields on it are ignored and the `sites` view shows them empty. Never a `secret-run` value (gate code `fill_only`), no ✅/❌ row in `agent-login.py` (the agents file has one line with the count; `agent-login.py -l` lists every fillable item). Onboard with mydotfiles `broker-add.py NAME -Z` (Touch ID approval). |
+| `agent_safari_fill`        | `true` (default `false`; any other value refuses the item): the broker's `safari_fill` op may hand this item's username / password, or its TOTP code, to Albert's uid so an agent fills it into his own Safari (`safari.py -L`) — only for one of the item's fill origins, only while the console is unlocked and used within 15 min, rate-limited (10/h per item, 15 distinct items a day), leak-registered and audited. No-submit items may opt in, username-only items never. Set it with credentials' `broker-add.py` (Touch ID approval). Threat model: it contains accidental leaks and shrinks exposure from the whole unlocked vault tab to the opted-in items; it is no barrier against a hostile process running as Albert. |
+| `agent_fill_only`          | `true` (default `false`; any other value refuses the item): a FILL-ONLY item (tp#1082) — the broker never logs in, checks, probes, challenges, schedules or exports it; every such op answers `fill_only` (a skip: no limiter charge, quarantine or failure mail), and only `safari_fill` serves it (it implies `agent_safari_fill`). It needs only `agent_fill_origins` (required): no check URL or sentinel, because nothing is ever proven logged in; check / login / cookie / storage / identity fields on it are ignored and the `sites` view shows them empty. Never a `secret-run` value (gate code `fill_only`), no ✅/❌ row in `agent-login.py` (the agents file has one line with the count; `agent-login.py -l` lists every fillable item). Onboard with credentials' `broker-add.py NAME -Z` (Touch ID approval). |
 
 ### Submit safety: never a guess, never a secondary action (WS2-calibre)
 
@@ -917,9 +917,9 @@ the page. `agent-login.py -x` prints the acceptance matrix (consumer,
 privilege, sentinel, scope, attempt group, refresh policy, stage, limit, last
 phase).
 
-`broker-add.py` (mydotfiles `bin/`) writes these fields and the collection
+`broker-add.py` (credentials' `bin/`) writes these fields and the collection
 membership from the command line. Agents may run it themselves once Albert has
-enrolled Touch ID approval (`vault-touchid enroll -a main`, mydotfiles
+enrolled Touch ID approval (`vault-touchid enroll -a main`, credentials'
 `tools/vault-touchid/`): each run asks for two Touch ID touches — one to open the
 main vault, one after the vault-touchid window has shown every change — and the
 master password never reaches the agent. Without the enrolment it asks for the
@@ -1061,7 +1061,7 @@ read ✅ (tp#833). So each such account lives in its own browser instance:
 | `admin`   | 9224     | admin accounts (`gitlab-sdsc-admin`, `runai-admin`, `dsm-albert` …) |
 | `alt`     | 9225     | a further account that conflicts with both (`custos-admin`)         |
 
-Item fields (`broker/vault.py`; written with mydotfiles `broker-add.py`):
+Item fields (`broker/vault.py`; written with credentials' `broker-add.py`):
 
 | Field                   | Meaning                                                                                               |
 | :---------------------- | :---------------------------------------------------------------------------------------------------- |
@@ -1096,7 +1096,7 @@ on its line.
 
 ### Credential rotation safety (tp#965)
 
-A credential's master is a Vaultwarden item that mydotfiles `credctl rotate`
+A credential's master is a Vaultwarden item that credentials' `credctl rotate`
 rotates (tp#889). The broker takes three precautions so a rotation can never
 leak a password, lock an account or race a login:
 
@@ -1105,7 +1105,7 @@ leak a password, lock an account or race a login:
   and by `agent-login.py -f`) was an offline verifier: it is removed. The op
   answers `{"ok": false, "error": "removed"}` for one release, then it is an
   unknown op. To check whether two copies hold the same password, use
-  `credctl.py check -T` in mydotfiles (Touch ID window).
+  `credctl.py check -T` in the credentials repo (Touch ID window).
 - **Usernames are not inventoried (tp#1138).** Every value the broker serves
   (`secret-run`, `safari_fill`) is registered with the secretkeeper's
   live-credential inventory, which the global `secret-check-index` pre-commit
@@ -1181,7 +1181,7 @@ leak a password, lock an account or race a login:
 
   **The flip (main session, parent plan tp#889 R7g/R7m/R7h):** list what
   consumers read (`install.sh -g`, `secret-run -l -j`); set
-  `agent_script=true` on each, in place (`broker-add.py NAME -e`, mydotfiles);
+  `agent_script=true` on each, in place (`broker-add.py NAME -e`, repo credentials);
   `install.sh -W report` and soak until a day after `secret_gate_since` shows
   no `gate_would_refuse` line for a live consumer; `install.sh -W
   agent_script`. Later, after every legacy item was moved into the login
@@ -1223,7 +1223,7 @@ leak a password, lock an account or race a login:
   `gate_code`. The `secrets` answer itself carries `gate` and `gate_since`.
   All non-secret.
 - **Credentials in two or more places.** `./agent-login.py` ends with a
-  section read ONLY from mydotfiles credctl's daily state file
+  section read ONLY from the daily state file of credentials' credctl
   (`~/.local/state/credctl/check-latest.json`, `$CREDCTL_STATE_FILE`
   overrides; `agent_login_cred.py`): one line per credential with
   `location_count >= 2` — ✅ all equal, ❌ `DRIFT` / `missing` /
@@ -1309,7 +1309,7 @@ security review: `plans-done/PLAN_ws1b-durability_DONE.md`.
      a name of its choice (`test_page_js_can_forge_the_identity_answer`),
      so the read is not a proof against a hostile page. No route with an
      identity read is enabled yet; the fix waits for Albert's decision.
-3. **Otherwise the agent logs Safari in.** It uses mydotfiles' `safari.py` in a
+3. **Otherwise the agent logs Safari in.** It uses mac-services' `safari.py` in a
    NEW Safari window (`--new-window`). Every action names that window
    (`--handle`) and the host the tab must be on (`--expect-host`, re-checked
    in the page right before each fill or click). Credentials come from the
@@ -1354,7 +1354,7 @@ Guards:
 - **Broker refusals end the run:** `broker_unavailable`, `broker_unattended`,
   `broker_rate_limited` and `held` exit 3 (retry later); `broker_refused`
   (origin, refused or ambiguous item) exits 2. Nothing was filled.
-- **safari.py is pinned:** `-L` runs only mydotfiles' `bin/safari.py`;
+- **safari.py is pinned:** `-L` runs only mac-services' `bin/safari.py`;
   `SAFARI_PY_BIN` and a PATH lookup count only inside pytest.
 - **No retries:** every credential step runs at most once. A failure after one
   quarantines the site; `-Q SITE` releases it.
@@ -1445,7 +1445,8 @@ login as `safari-agent`; a guided login as `guided`.
     the change; ⚠️ afterwards; `AGENT_LOGIN_USERSITE_IGNORE` lists names never
     reported).
 
-  The automatic remedy belongs to mydotfiles' brew maintenance.
+  The stale build is also rebuilt after every home-manager switch by credentials'
+  `bin/vault-touchid-refresh.py`; the packages need the printed command.
 
 ## Campus-only hosts (proxy PAC)
 
@@ -1509,7 +1510,7 @@ browser.py status
 The `*.dom42.space` sites behind Cloudflare Access answer without Access only
 from the home LAN; off-LAN they land on the Access login page and
 `agent-login.py` reports them `unreachable off-LAN (Cloudflare Access)`.
-`vpn homeproxy` (mydotfiles `bin/vpn.sh`) runs a restricted SSH dynamic forward
+`vpn homeproxy` (vpn-ssh `bin/vpn.sh`) runs a restricted SSH dynamic forward
 to nixos on `127.0.0.1:1082`: through it the names resolve at nixos' dnsmasq and
 reach NPM directly. On the home LAN it connects direct; elsewhere it rides its
 own FritzBox WireGuard peer through a userspace wireproxy, independent of the
@@ -1978,7 +1979,7 @@ Sites on Albert's session (Safari sites, galaxus-de, Notion, Slack, OpenAI, clau
 
 Where a login broke: every check records its PHASE (precheck, limiter, vault, recipe, submit, profile-proof, broker-proof, bundle-export, cookie-inject, storage-inject, client-proof, consumer-followup, safari-source, unknown) and a code, a redacted detail and the broker's screenshot; the overview shows them. A ✅ is a fresh (≤ 36 h), proven check; older reads ❓. The daily check (-c) never logs in a site that is pending, quarantined, locked, in cooldown, without a sentinel, changed since its promotion or flagged by the onboarding review, and never retries after the password may have been sent. Adding a site: README "Adding a site to the broker".
 
-A credential rotation (mydotfiles credctl) holds its sites: ⏸ held (rotation TXID) — never logged in, never a failure mail, re-checked later. The old -f (password length + hash) is gone (tp#965, it was a password oracle): compare a password with `credctl.py check -T` in mydotfiles.
+A credential rotation (credentials' credctl) holds its sites: ⏸ held (rotation TXID) — never logged in, never a failure mail, re-checked later. The old -f (password length + hash) is gone (tp#965, it was a password oracle): compare a password with `credctl.py check -T` in the credentials repo.
 
 Fill-only items (`agent_fill_only = true`, tp#1082): the broker never logs in with them, so they get no ✅/❌ row and are never checked, promoted or tested; the agents file carries one line with their count, `-l` lists them.
 
@@ -1996,7 +1997,7 @@ Fill-only items (`agent_fill_only = true`, tp#1082): the broker never logs in wi
 | `-k`, `--keep-alive` | Safari keep-alive (LaunchAgent com.albert.agent-login-safari-keepalive, every 30 min): for each keep-alive site (cscs) prove Albert's Safari session in a background tab (closed again, no focus change); only when that did not see it (not seen or could not tell), Albert is active, the site is not quarantined, no guided login runs and its 6-h attempt cooldown (1 h after a -O proof that typed nothing; 2 min slack) is over: the -O proof, and only on safari_logged_out the -L SITE -s login (no page opened). Exit 4, a failed re-login or 3 runs in a row without a proven session → one notification per site per 6 h (macOS banner; gog mail when it fails) |
 | `-K`, `--keychain` | rescan the login keychain (~15 s) and list every item (names only) with whether agents can read it |
 | `-A`, `--agents` | print the summary agent sessions get at start (the agents file) |
-| `-I`, `--install-daily` | install + load the LaunchAgents com.albert.agent-login-check (`-c` daily 09:15), com.albert.agent-login-snapshot (`-S` every 30 min), com.albert.agent-login-refresh (`-R` every 6 h), com.albert.browser-tab-reaper (`browser.py reap` every 2 h), com.albert.agent-login-safari-keepalive (`-k` every 30 min) and com.albert.browser-access-sweep (`browser.py sweep-access` every 60 s) as one transaction (any failure restores the previous set); every job home-manager owns (com.albert.console-balance; since tp#3152 B69 all of them: agent_login_jobs.HM_OWNED, infra/nix-config) is skipped; each job runs under mydotfiles `log-ts.py --` (started by the venv python3), which keeps per-run CPU in `~/.local/state/job-cpu/<label>.json` (tp#1963) |
+| `-I`, `--install-daily` | install + load the LaunchAgents com.albert.agent-login-check (`-c` daily 09:15), com.albert.agent-login-snapshot (`-S` every 30 min), com.albert.agent-login-refresh (`-R` every 6 h), com.albert.browser-tab-reaper (`browser.py reap` every 2 h), com.albert.agent-login-safari-keepalive (`-k` every 30 min) and com.albert.browser-access-sweep (`browser.py sweep-access` every 60 s) as one transaction (any failure restores the previous set); every job home-manager owns (com.albert.console-balance; since tp#3152 B69 all of them: agent_login_jobs.HM_OWNED, infra/nix-config) is skipped; each job runs under mac-regular-running-tasks' `log-ts.py --` (started by the venv python3), which keeps per-run CPU in `~/.local/state/job-cpu/<label>.json` (tp#1963); without that file nothing is installed (exit 1) |
 | `-U`, `--uninstall-daily` | unload + remove the LaunchAgents of -I home-manager does not own (0 today) |
 | `-P`, `--print-plist` | print all 7 LaunchAgent plists of -I, home-manager's console-balance included (writes nothing) |
 | `-j`, `--json` | print the overview (with -x: the matrix) as JSON |

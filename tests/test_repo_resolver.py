@@ -1,15 +1,16 @@
 """Other repos' files are found in either checkout layout (repo_resolver.py).
 
-Regression: every path into mydotfiles (safari.py, log-ts.py, credctl,
-secret-broker-client.py, vault-touchid's build.sh) and decide (config/edge.json)
-spelled the vault layout ``~/obsidian/42-Git/<category>/<name>`` and broke once
-a repo moved to ``$CODE_ROOT/<host>/<owner>/<repo>``. A child process with a
+Regression: every path into credentials (credctl, secret-broker-client.py,
+vault-touchid's build.sh), mac-services (safari.py), mac-regular-running-tasks
+(log-ts.py) and decide (config/edge.json) spelled the vault layout
+``~/obsidian/42-Git/<category>/<name>`` and broke once a repo moved to
+``$CODE_ROOT/<host>/<owner>/<repo>``. A child process with a
 temp ``HOME`` (holding a copy of the installed coderoot resolver) and a temp
 ``XDG_CONFIG_HOME`` registry prints the import-time constants; they follow the
 registry with every target ``moved`` and with every target ``legacy``.
 safari.py alone reads the registry at its fixed home path, never the one
 ``XDG_CONFIG_HOME`` names. Without the resolver every constant is the legacy
-vault path, exactly as before.
+vault path, exactly as before. A same-named tool on PATH is never taken.
 """
 
 from __future__ import annotations
@@ -31,7 +32,12 @@ import repo_resolver  # noqa: E402
 
 INSTALLED = Path.home() / ".local" / "lib" / "coderoot" / "coderoot.py"
 #: id -> legacy key of every repo this one reaches.
-TARGETS = {"mydotfiles": "home/mydotfiles", "decide": "infra/decide"}
+TARGETS = {
+    "credentials": "home/credentials",
+    "mac-services": "home/mac-services",
+    "mac-regular-running-tasks": "home/mac-regular-running-tasks",
+    "decide": "infra/decide",
+}
 #: The import-time constants (and the scrub client) a child process prints.
 CHILD = """
 import sys
@@ -39,13 +45,19 @@ sys.path.insert(0, sys.argv[1])
 import agent_login_cred, agent_login_jobs, agent_login_keychain
 import agent_login_safari, agent_login_toolchain
 from broker import access_team
-print(agent_login_cred.MYDOTFILES_BIN)
+print(agent_login_cred.DAILY)
+print(agent_login_cred.CREDCTL)
 print(agent_login_jobs.LOG_TS)
 print(agent_login_keychain._scrub_client())
 print(agent_login_toolchain.VAULT_TOUCHID_BUILD)
 print(access_team.DEFAULT_EDGE_FILE)
 print(agent_login_safari.DEFAULT_SAFARI_PY)
 """
+
+
+def _tool(path: Path) -> None:
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    path.chmod(0o755)
 
 
 def _registry(config: Path, root: Path, legacy: Path, state: str) -> dict[str, Path]:
@@ -57,9 +69,7 @@ def _registry(config: Path, root: Path, legacy: Path, state: str) -> dict[str, P
         )
         bin_dir = where[rid] / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
-        client = bin_dir / "secret-broker-client.py"
-        client.write_text("#!/bin/sh\n", encoding="utf-8")
-        client.chmod(0o755)
+        _tool(bin_dir / "secret-broker-client.py")
         entries[rid] = {
             "id": rid,
             "legacy": key,
@@ -79,10 +89,14 @@ def _registry(config: Path, root: Path, legacy: Path, state: str) -> dict[str, P
 
 
 def _child(home: Path, xdg: Path, off: bool = False) -> list[str]:
+    on_path = home / "path"
+    on_path.mkdir(exist_ok=True)
+    for name in ("secret-broker-client.py", "safari.py", "log-ts.py", "credctl.py"):
+        _tool(on_path / name)
     env = {
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(xdg),
-        "PATH": "/usr/bin:/bin",
+        "PATH": f"{on_path}:/usr/bin:/bin",
     }
     if off:
         env[repo_resolver.OFF_ENV] = "1"
@@ -118,14 +132,15 @@ def test_constants_follow_the_registry(tmp_path: Path, state: str) -> None:
     where = _registry(xdg, home / "code", home / "vault", state)
     # The registry at the fixed home path: safari.py's only source.
     pinned = _registry(home / ".config", home / "pinned", home / "vault2", "moved")
-    dots, decide = where["mydotfiles"], where["decide"]
+    creds = where["credentials"]
     assert _child(home, xdg) == [
-        str(dots / "bin"),
-        str(dots / "bin/log-ts.py"),
-        str(dots / "bin/secret-broker-client.py"),
-        str(dots / "tools/vault-touchid/build.sh"),
-        str(decide / "config/edge.json"),
-        str(pinned["mydotfiles"] / "bin/safari.py"),
+        str(creds / "bin/credctl-daily.sh"),
+        str(creds / "bin/credctl.py"),
+        str(where["mac-regular-running-tasks"] / "log-ts.py"),
+        str(creds / "bin/secret-broker-client.py"),
+        str(creds / "tools/vault-touchid/build.sh"),
+        str(where["decide"] / "config/edge.json"),
+        str(pinned["mac-services"] / "bin/safari.py"),
     ]
 
 
@@ -135,14 +150,15 @@ def test_without_resolver_the_legacy_vault_paths_stay(tmp_path: Path) -> None:
     xdg = home / "xdg"
     _registry(xdg, home / "code", home / "vault", "moved")
     legacy = home / "obsidian/42-Git"
-    dots = legacy / "home/mydotfiles"
+    creds = legacy / "home/credentials"
     expected = [
-        str(dots / "bin"),
-        str(dots / "bin/log-ts.py"),
+        str(creds / "bin/credctl-daily.sh"),
+        str(creds / "bin/credctl.py"),
+        str(legacy / "home/mac-regular-running-tasks/log-ts.py"),
         "None",
-        str(dots / "tools/vault-touchid/build.sh"),
+        str(creds / "tools/vault-touchid/build.sh"),
         str(legacy / "infra/decide/config/edge.json"),
-        str(dots / "bin/safari.py"),
+        str(legacy / "home/mac-services/bin/safari.py"),
     ]
     assert _child(home, xdg, off=True) == expected
     (home / ".local/lib/coderoot/coderoot.py").unlink()

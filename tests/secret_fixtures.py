@@ -83,7 +83,7 @@ def write_vault(path: Path, secrets_items: list[dict] | None, **extra: Any) -> P
 
 
 class FakeSecretkeeper:
-    """A Unix-socket stand-in for mydotfiles' secret-broker.py."""
+    """A Unix-socket stand-in for credentials' secret-broker.py."""
 
     def __init__(
         self,

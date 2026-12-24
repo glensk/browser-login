@@ -412,7 +412,7 @@ BIOPOLWIFI_PORTAL_URL = (
 )
 BIOPOLWIFI_ENV_EMAIL = "BIOPOLWIFI_EMAIL"
 BIOPOLWIFI_ENV_PASSWORD = "BIOPOLWIFI_PASSWORD"  # noqa: S105 - env var NAME
-BIOPOLWIFI_ENV_PROFILE = "biopol-wifi"  # mydotfiles env_profiles.json
+BIOPOLWIFI_ENV_PROFILE = "biopol-wifi"  # credentials' env_profiles.json
 
 # Per-site log of REAL (cold) logins — one JSON object per line. Appended only
 # when `login <site>` actually had to sign in (never on a warm/already-logged-in
