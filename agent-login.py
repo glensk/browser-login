@@ -230,7 +230,9 @@ ASSISTED_FLOW = "assisted"
 # is switched off, tp#183), abs-albert, aurral, github (work goes through `gh`),
 # zoho-desk (its API), gitlab-com and gitlab-sdsc-glensk (`glab`, tokens),
 # authentik-glensk (API token), switch-engines (legacy portal), tutti (scripts
-# read its public pages). Not anibis: sdsc/email's anibis_renew.py needs it.
+# read its public pages), anibis (Albert, 2026-12-24: the site refuses automated
+# access, its search job is retired; sdsc/email's anibis_renew.py reads it only
+# when a renewal reminder arrives and may then find it logged out).
 # Vault items, sessions and quarantines are untouched; to have one checked
 # again, take it out here.
 ON_DEMAND_SITES = frozenset(
@@ -238,6 +240,7 @@ ON_DEMAND_SITES = frozenset(
         "myfritz",
         "immich",
         "abs-albert",
+        "anibis",
         "aurral",
         "authentik-glensk",
         "github",

@@ -1412,8 +1412,11 @@ login as `safari-agent`; a guided login as `guided`.
   (work goes through `gh`), `zoho-desk` (its API), `gitlab-com` and
   `gitlab-sdsc-glensk` (`glab`, tokens), `authentik-glensk` (API token),
   `switch-engines` (legacy portal), `tutti` (scripts read its public pages).
-  `anibis` stays daily: sdsc/email's `anibis_renew.py` needs it. Their vault items, sessions and quarantines are untouched. To have one checked daily
-  again, take it out of the list and, if quarantined, run `-Q SITE`.
+  Also `anibis` (2026-12-24): the site refuses automated access and its search job
+  is retired; sdsc/email's `anibis_renew.py` reads it only when a renewal reminder
+  arrives and may then find it logged out. Their vault items, sessions and
+  quarantines are untouched. To have one checked daily again, take it out of the
+  list and, if quarantined, run `-Q SITE`.
 - **Refresh pass:** `-R` runs as the LaunchAgent `com.albert.agent-login-refresh`,
   every 6 h, and only while the daily job is loaded. It renews refreshable
   tokens (NPM) below 12 h left. It never logs in and never submits.

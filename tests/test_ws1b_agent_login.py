@@ -500,15 +500,20 @@ def test_on_demand_row_is_never_stale(monkeypatch: pytest.MonkeyPatch) -> None:
     assert line is not None and "browser.py login myfritz" in line[1]
 
 
+@pytest.mark.parametrize(
+    ("site", "status"), [("myfritz", "extra"), ("anibis", "safari")]
+)
 def test_check_all_skips_on_demand_and_drops_its_legacy_row(
-    monkeypatch: pytest.MonkeyPatch,
+    site: str, status: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    als.record_check("myfritz", "failed", "NOT logged in")
-    assert "myfritz" in als.read(als.LEGACY_FILE)
+    """An on-demand site opened by the daily run, or its old ❌ kept in the
+    file infra/status judges (anibis refuses automated access)."""
+    als.record_check(site, "failed", "NOT logged in")
+    assert site in als.read(als.LEGACY_FILE)
     monkeypatch.setattr(al, "ensure_logged_in", lambda *a, **k: pytest.fail("checked"))
     failed: list = []
-    assert al._check_row(_row("myfritz"), failed, lambda: True)
-    assert not failed and "myfritz" not in als.read(als.LEGACY_FILE)
+    assert al._check_row(_row(site, status=status), failed, lambda: True)
+    assert not failed and site not in als.read(als.LEGACY_FILE)
 
 
 # ---------------------------------------------------------------------------

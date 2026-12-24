@@ -476,7 +476,14 @@ def _rows(*pairs: tuple[str, str]) -> dict:
     }
 
 
-def test_check_all(monkeypatch, capsys) -> None:
+@pytest.fixture
+def marketplaces_daily(monkeypatch) -> None:
+    """`anibis` and `tutti` stand for any Safari site the daily run checks."""
+    daily = al.ON_DEMAND_SITES - {"anibis", "tutti"}
+    monkeypatch.setattr(al, "ON_DEMAND_SITES", daily)
+
+
+def test_check_all(marketplaces_daily, monkeypatch, capsys) -> None:
     monkeypatch.setattr(al, "ensure_browser_up", lambda: True)
     monkeypatch.setattr(al, "_browser", lambda *a, **_k: 0)  # reap-owned: no real run
     monkeypatch.setattr(
@@ -509,13 +516,14 @@ def test_check_all(monkeypatch, capsys) -> None:
     assert len(mails) == 1
     subject, body = mails[0]
     assert "1 site(s)" in subject
-    assert "tutti" in body and "anibis" not in body
+    # the bullets, not the whole body: it also names the checkout's path
+    assert "\n- tutti" in body and "\n- anibis" not in body
     assert "./agent-login.py -t tutti" in body  # safari.py lacks -L features
     out = capsys.readouterr().out
     assert "✅ anibis" in out and "❌ tutti" in out
 
 
-def test_check_all_all_good_sends_nothing(monkeypatch) -> None:
+def test_check_all_all_good_sends_nothing(marketplaces_daily, monkeypatch) -> None:
     monkeypatch.setattr(al, "ensure_browser_up", lambda: True)
     monkeypatch.setattr(al, "_browser", lambda *a, **_k: 0)  # reap-owned: no real run
     monkeypatch.setattr(al, "overview", lambda: _rows(("anibis", "safari")))
