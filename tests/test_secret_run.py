@@ -23,6 +23,7 @@ import struct
 import subprocess
 import sys
 import termios
+import threading
 import time
 from pathlib import Path
 
@@ -283,7 +284,10 @@ def test_a_signal_between_spawn_and_handlers_reaches_the_child(monkeypatch, runn
 
     def group_then_sigterm(proc, timeout):
         group = real_group(proc, timeout)
-        os.kill(os.getpid(), signal.SIGTERM)  # spawned, handlers not yet in
+        # Spawned, handlers not yet in. To this thread, not the process: secret-run
+        # has one thread, but pytest may hold others (left by earlier tests), and
+        # the kernel would give a process signal to one that does not block it.
+        signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
         return group
 
     monkeypatch.setattr(sr, "_Group", group_then_sigterm)
