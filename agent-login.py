@@ -187,6 +187,7 @@ from agent_login_jobs import (  # noqa: E402
     uninstall_daily,
     wait_for_network,
 )
+from agent_login_sms import SMS_SITES, PhoneSms  # noqa: E402
 from broker import (  # noqa: E402
     identity,  # noqa: E402
     onboarding,
@@ -1435,8 +1436,11 @@ def safari_route_sentence() -> str:
     sites = _routed_sites()
     if not sites:
         return ""
+    sms = " (its SMS code is read from the Pixel; Albert types it only if the run says so)"
     says = "; ".join(
-        f"Albert says 'log me into {s}' → run `agent-login.py -L {s} -s`" for s in sites
+        f"Albert says 'log me into {s}' → run `agent-login.py -L {s} -s`"
+        + (sms if s in SMS_SITES else "")
+        for s in sites
     )
     return (
         f"{says} (his own Safari, attended — exit 3 = the Mac is locked or idle; "
@@ -6541,6 +6545,8 @@ def _drive_safari(  # pylint: disable=too-many-return-statements
         extra["proof_only"] = True
     if on_sentinel is not None:
         extra["on_sentinel"] = on_sentinel
+    if site in SMS_SITES and not proof_only and not alsafari.scheduled():
+        extra["phone"] = PhoneSms(site)  # tp#2775: touched only at the login step
     return alsafari.Machine(
         recipe,
         plan,

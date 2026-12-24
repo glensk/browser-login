@@ -3317,6 +3317,253 @@ def test_visana_sms_wait_runs_out_with_the_window_left_open() -> None:
     assert not any(c[0] == "--close" for c in fake.calls)
 
 
+# tp#2775: the code comes from the phone; a fake reader, a fake safari.py.
+CLICKED = {"ok": True, "clicked": True, "why": "", "how": "exact"}
+UNCLICKED = {"ok": True, "clicked": False, "why": "button", "how": "none"}
+
+
+def _refused(why: str) -> dict[str, Any]:
+    return {"ok": False, "why": why, "how": "none"}
+
+
+def _sms_code() -> str:
+    return f"{secrets.randbelow(900000) + 100000}"
+
+
+class _Phone:
+    """`PhoneSms` as the Machine sees it; the last scripted poll repeats."""
+
+    def __init__(self, polls: list[tuple[str, str]], arm: str = "") -> None:
+        self.polls, self.armed_with = polls, arm
+        self.log: list[str] = []
+        self.failed = 0
+        self.ended = True
+
+    def arm(self) -> str:
+        self.log.append("arm")
+        self.ended = bool(self.armed_with)
+        return self.armed_with
+
+    def poll(self) -> tuple[str, str]:
+        self.log.append("poll")
+        got = self.polls.pop(0) if len(self.polls) > 1 else self.polls[0]
+        self.failed = self.failed + 1 if got[1] == "unreadable" else 0
+        self.ended = self.failed >= 3
+        return got
+
+
+class _SmsSafari(_AlbertTypes):  # pylint: disable=too-many-instance-attributes
+    """myVisana whose SMS page answers the code fill with `fills` (a Reply or
+    the page's JSON; the last one repeats) and moves on after `reads` reads.
+    `took`: what every safari.py call costs on the fake clock."""
+
+    def __init__(self, phone: _Phone, *fills: Any, reads: int, took: float = 0) -> None:
+        super().__init__(_visana_recipe(), _visana_pages(), wait_at=1, reads=reads)
+        self.phone, self.fills, self.took = phone, list(fills), took
+        self.params: list[dict[str, Any]] = []
+        self.paths: list[Path] = []
+        self.lines: list[str] = []
+        self.machine = _timed(self, notify=self._notify, phone=phone)
+
+    def _notify(self, line: str) -> None:
+        self.lines.append(line)
+        self.phone.log.append("ask" if "Albert" in line else "say")
+
+    def __call__(self, args: list[str]) -> alsafari.Reply:
+        self.machine.sleep(self.took)
+        text = Path(args[1]).read_text("utf-8") if args[0] == "--eval" else ""
+        if not text.startswith("// agent-login:sms-code\n"):
+            self.phone.log.append("read" if text else args[0])
+            return super().__call__(args)
+        self.calls.append(list(args))
+        self.phone.log.append("fill")
+        self.paths.append(Path(args[1]))
+        assert stat.S_IMODE(self.paths[-1].stat().st_mode) == 0o600
+        line = next(x for x in text.splitlines() if x.startswith("  const P = "))
+        self.params.append(json.loads(line[len("  const P = ") : -1]))
+        got = self.fills.pop(0) if len(self.fills) > 1 else self.fills[0]
+        if isinstance(got, alsafari.Reply):
+            return got
+        return alsafari.Reply(0, {"ok": True, "result": json.dumps(got)})
+
+    def asks(self) -> list[str]:
+        return [line for line in self.lines if "Albert" in line]
+
+
+def test_visana_code_from_the_phone_is_filled_then_lands() -> None:
+    """Regression: a page still verifying the filled code asked Albert to type."""
+    code = _sms_code()
+    phone = _Phone([("", "no_sms"), (code, "")])
+    fake = _SmsSafari(phone, CLICKED, reads=2)
+    out = fake.machine.run()
+    assert (out.code, out.rc) == ("ok", 0)
+    assert not fake.asks() and len(fake.lines) == 1
+    assert len(fake.params) == 1
+    params = fake.params[0]
+    assert params["code"] == code and params["submit"] == "Anmelden"
+    assert params["page"] == alsafari.VISANA_SMS_RE
+    assert params["otp"].startswith("#otp,")
+    (fill,) = [c for c in fake.calls if str(fake.paths[0]) in c]
+    assert fill[2:] == ["--handle", "41", "--expect-host", "my.visana.ch"]
+    start = phone.log.index("arm")
+    assert phone.log[start:] == [
+        *("arm", "--login", "poll", "poll", "fill", "say"),
+        *("--tabs", "read") * 3,
+        "--close",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("polls", "arm", "fill", "said"),
+    [
+        ([("", "no_sms")], "unreachable", None, "the Pixel is not reachable"),
+        ([("", "no_sms")], "", None, "no new SMS on the Pixel yet"),
+        ([("", "no_code")], "", None, "holds no clear code"),
+        ([("", "unreadable")], "", None, "cannot be read"),
+        (None, "", _refused("typed"), "already filled in"),
+        (None, "", _refused("stick"), "did not keep the code"),
+        (None, "", UNCLICKED, "please press Anmelden"),
+    ],
+)
+def test_visana_falls_back_to_albert(
+    polls: list[tuple[str, str]] | None, arm: str, fill: Any, said: str
+) -> None:
+    """Regression: a code left in the field, not sent, counted as success."""
+    phone = _Phone(polls or [(_sms_code(), "")], arm)
+    fake = _SmsSafari(phone, fill, reads=5)
+    out = fake.machine.run()
+    assert (out.code, out.rc) == ("ok", 0)
+    assert len(fake.params) == (1 if fill else 0)
+    assert said in fake.asks()[0]
+    # one request, plus today's wait line when the phone was never armed
+    assert len(fake.asks()) == (2 if arm else 1)
+
+
+@pytest.mark.parametrize("took", [0, 40])
+@pytest.mark.parametrize(
+    "fill",
+    [
+        alsafari.Reply(1, {}, "timeout", killed=True),
+        alsafari.Reply(2, {}, "refused"),
+        alsafari.Reply(0, {"ok": True, "result": "missing value"}),
+        CLICKED,
+    ],
+)
+def test_unclear_fill_is_never_repeated(fill: Any, took: float) -> None:
+    """Regression: a retry after a killed fill sent the same code twice."""
+    phone = _Phone([(_sms_code(), "")])
+    fake = _SmsSafari(phone, fill, reads=10**6, took=took)
+    times: list[float] = []
+    clock = fake.machine.clock
+
+    def notify(line: str) -> None:
+        fake._notify(line)
+        times.append(clock())
+
+    fake.machine.notify = notify
+    out = fake.machine.run()
+    assert (out.code, out.rc) == ("needs_albert_sms", alsafari.NEEDS_ALBERT_RC)
+    assert out.window_open and out.credential
+    assert len(fake.params) == 1
+    (ask,) = fake.asks()
+    assert "code not accepted" in ask
+    asked = times[-1]
+    assert len(times) == 2 and asked - times[0] >= 30
+    log = phone.log[phone.log.index("fill") : phone.log.index("ask")]
+    assert log.count("read") >= 2 and "poll" not in log
+    assert clock() - asked >= alsafari.VISANA_SMS_WAIT_S
+
+
+@pytest.mark.parametrize("why", ["page", "field"])
+def test_page_or_field_is_retried_with_a_pause(why: str) -> None:
+    """Regression: a page slower than the SMS lost the code for good."""
+    phone = _Phone([(_sms_code(), "")])
+    fake = _SmsSafari(phone, _refused(why), _refused(why), CLICKED, reads=2)
+    assert fake.machine.run().ok
+    assert len(fake.params) == 3 and not fake.asks()
+    phone = _Phone([(_sms_code(), "")])
+    fake = _SmsSafari(phone, _refused(why), reads=3)
+    assert fake.machine.run().ok
+    assert len(fake.params) == 3 and len(fake.asks()) == 1
+    assert alsafari.SMS_ASK[why] in fake.asks()[0]
+    # three polls, a pause after each fill that may be tried again
+    assert [x for x in phone.log if x in ("poll", "fill")] == ["poll", "fill"] * 3
+
+
+def test_late_sms_is_filled_during_alberts_wait() -> None:
+    """Regression: an SMS later than the first 30 s was never filled; a page
+    that is not the SMS page ends the reading for good."""
+    phone = _Phone([("", "no_sms")] * 15 + [(_sms_code(), "")])
+    fake = _SmsSafari(phone, CLICKED, reads=8)
+    assert fake.machine.run().ok
+    assert len(fake.params) == 1
+    (ask,) = fake.asks()
+    assert "no new SMS" in ask
+    assert phone.log.index("ask") < phone.log.index("fill")
+
+    phone = _Phone([("", "no_sms")] * 11 + [(_sms_code(), "")])
+    fake = _SmsSafari(phone, CLICKED, reads=10**6)
+    other = w._page(password=True, steps=[[False, False]], stops=[False])
+    fake.script.insert(1, (VISANA_LOGIN, other))
+    fake.reads = 1  # `other` shows once, the SMS page from then on
+    out = fake.machine.run()
+    assert out.code == "needs_albert_sms" and not fake.params
+    assert "poll" not in phone.log[phone.log.index("read", phone.log.index("arm")) :]
+
+
+def test_phone_untouched_without_a_login_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression guard: only an attended login of an SMS site gets a phone."""
+    for script, prove in ((_visana_pages()[2:], False), (_visana_pages(), True)):
+        phone = _Phone([("", "no_sms")])
+        fake = w.FakeSafari(_visana_recipe(), script)
+        _timed(fake, phone=phone, proof_only=prove).run()
+        assert not phone.log and not any(c[0] in FILLS for c in fake.calls)
+
+    given: list[Any] = []
+
+    class FakeMachine:  # pylint: disable=too-few-public-methods
+        def __init__(self, *_a: Any, **kw: Any) -> None:
+            given.append(kw.get("phone"))
+
+        def run(self) -> alsafari.Outcome:
+            return alsafari.Outcome(0, "ok")
+
+    recipe = _visana_recipe()
+    monkeypatch.delenv(alsafari.SCHEDULED_ENV, raising=False)
+    monkeypatch.setattr(alsafari, "safari_py_bin", lambda: "safari-fake")
+    monkeypatch.setattr(alsafari, "run_safari_py", lambda _b: lambda _args: None)
+    monkeypatch.setattr(alsafari, "features", lambda _c: recipe.features())
+    monkeypatch.setattr(alsafari, "load_overrides", dict)
+    monkeypatch.setattr(al, "_safari_plan", lambda *_a, **_kw: w._plan())
+    monkeypatch.setattr(alsafari, "Machine", FakeMachine)
+    al._drive_safari("visana", recipe, status_checked=True)
+    al._drive_safari("visana", recipe, status_checked=True, proof_only=True)
+    al._drive_safari("github", recipe, status_checked=True)
+    monkeypatch.setenv(alsafari.SCHEDULED_ENV, "1")
+    al._drive_safari("visana", recipe, status_checked=True)
+    assert isinstance(given[0], al.PhoneSms) and given[1:] == [None] * 3
+
+
+@pytest.mark.parametrize(
+    "fill", [CLICKED, UNCLICKED, alsafari.Reply(1, {}, "timeout", killed=True)]
+)
+def test_sms_code_in_no_output_and_no_argument(
+    fill: Any, capfd: pytest.CaptureFixture[str]
+) -> None:
+    code = _sms_code()
+    fake = _SmsSafari(_Phone([(code, "")]), fill, reads=10**6)
+    fake.machine.notify = alsafari._to_stderr
+    out = fake.machine.run()
+    al._safari_fail("visana", out, "test")
+    said = "".join(capfd.readouterr())
+    assert "SMS code" in said or "code filled" in said
+    assert code not in said + repr(fake.calls) + repr(out)
+    assert code not in repr(al.als.state_dir()) and fake.params[0]["code"] == code
+    kept = [p for p in al.als.state_dir().rglob("*") if p.is_file()]
+    assert not [p for p in kept if code.encode() in p.read_bytes()]
+    assert not any(p.exists() for p in fake.paths)
+
+
 def test_a_generic_sms_page_still_ends_at_once_without_a_waiting_stop() -> None:
     recipe = _visana_recipe()
     bare = alsafari.Recipe(**{**recipe.__dict__, "stops": ()})

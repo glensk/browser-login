@@ -38,6 +38,10 @@ Safety rules (each one tested):
 * A safari.py run that overstays its budget gets SIGTERM (safari.py clears
   the clipboard on it, feature ``sigterm_clear``), then SIGKILL; after a
   killed credential step this process clears the clipboard itself.
+* An SMS code the phone reader has (tp#2775, `Machine.phone`, only sites in
+  ``agent_login_sms.SMS_SITES``) is submitted at most once per run: a fill
+  call without a clear answer counts as submitted. Albert is asked to type
+  it only when the run says why, never while the site may still verify.
 * safari.py's free text (page text, candidates, error messages) is never
   stored or printed: only fixed codes, validated hosts and booleans leave.
 * safari.py is the fixed mydotfiles path (``DEFAULT_SAFARI_PY``: the
@@ -83,7 +87,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from email.utils import getaddresses
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import repo_resolver
@@ -95,6 +99,9 @@ from broker.attended import (
     console_state,
     idle_seconds,
 )
+
+if TYPE_CHECKING:
+    from agent_login_sms import PhoneSms
 
 SAFARI_PY_ENV = "SAFARI_PY_BIN"
 # mydotfiles' bin/safari.py (`repos path mydotfiles`); `pinned`: the registry at
@@ -1064,9 +1071,33 @@ VISANA_SMS_RE = (
     r"|Login con codice SMS|inviato il codice SMS"
     r"|Selezione del numero di cellulare"
 )
-# Albert reads the SMS on his phone and types the code (the text can take a
-# minute or two, says the page).
+# When the run cannot fill the code itself (tp#2775), Albert reads the SMS on
+# his phone and types it (the text can take a minute or two, says the page).
 VISANA_SMS_WAIT_S = 240.0
+# tp#2775: the phone's code in the login window (`Machine.phone`).
+SMS_STOP = "needs_albert_sms"
+SMS_FIRST_WAIT_S = 30.0  # after the password, before Safari is read again
+SMS_FILL_TRIES = 3  # fills that found no SMS page / field: nothing typed
+SMS_GRACE_READS = 2  # with POST_SUBMIT_S: page reads before Albert is asked
+SMS_FIELD = f"#otp,{_OTP_FIELD}"
+# site → the button that sends its code
+SMS_SUBMIT = {"visana": "Anmelden"}
+_TYPE_IT = "Albert, please type the SMS code in Safari"
+# Why Albert is asked: PhoneSms' words, the fill's answers (`_sms_fill`) and
+# `refused` (the SMS page is still there after the grace period).
+SMS_ASK = {
+    "no_adb": f"adb is missing on this Mac: {_TYPE_IT}",
+    "unreachable": f"the Pixel is not reachable: {_TYPE_IT}",
+    "unreadable": f"the SMS on the Pixel cannot be read: {_TYPE_IT}",
+    "no_sms": f"no new SMS on the Pixel yet: {_TYPE_IT}",
+    "no_code": f"the new SMS on the Pixel holds no clear code: {_TYPE_IT}",
+    "page": f"the page was not ready for the code: {_TYPE_IT}",
+    "field": f"the code field was not found: {_TYPE_IT}",
+    "stick": f"the field did not keep the code: {_TYPE_IT}",
+    "typed": "the code field is already filled in: Albert, please finish the login",
+    "unclicked": "code filled: Albert, please press Anmelden",
+    "refused": "code not accepted: Albert, please check the field and type the code",
+}
 # site → its own Albert stops (push / passkey / SMS pages, B12).
 BROKER_SAFARI_STOPS: dict[str, tuple[SiteStop, ...]] = {
     "zoho-desk": (
@@ -1085,8 +1116,8 @@ BROKER_SAFARI_STOPS: dict[str, tuple[SiteStop, ...]] = {
         SiteStop("needs_albert_push", INFOMANIAK_PUSH_RE, after="login"),
     ),
     "smartsheet": (SiteStop("email_code_unwired", SMARTSHEET_MAIL_RE, page="code"),),
-    # tp#2761: Albert types the SMS code himself in the login window; the
-    # run waits for it instead of ending at the generic `sms` page flag
+    # tp#2761: the run waits for the SMS code instead of ending at the generic
+    # `sms` page flag; it comes from the phone (tp#2775), else Albert types it
     "visana": (
         SiteStop("needs_albert_sms", VISANA_SMS_RE, "login", "any", VISANA_SMS_WAIT_S),
     ),
@@ -2304,6 +2335,28 @@ CODE_FILL_JS = r"""// agent-login:code
 })()
 """
 
+# tp#2775: CODE_FILL_JS for an SMS code, with two guards before it touches the
+# field: the page shows the site's SMS text (`P.page`, else ``why: "page"``) and
+# the field is empty (else ``why: "typed"``: Albert was faster).
+SMS_FILL_JS = (
+    CODE_FILL_JS.replace("// agent-login:code\n", "// agent-login:sms-code\n", 1)
+    .replace(
+        "  const field = ",
+        '  const shown = (document.body ? document.body.innerText : "").slice(0, 20000);\n'
+        '  if (!new RegExp(P.page, "i").test(shown)) '
+        'return JSON.stringify({ ok: false, why: "page", how: "none" });\n'
+        "  const field = ",
+        1,
+    )
+    .replace(
+        "  const BTN = ",
+        "  if (field.value) "
+        'return JSON.stringify({ ok: false, why: "typed", how: "none" });\n'
+        "  const BTN = ",
+        1,
+    )
+)
+
 # Function forms of the two fills for a Playwright page
 # (``page.evaluate(EMAIL_FILL_FN, params)``): same bodies, the params travel
 # as the evaluate argument — the e-mail / code never enter the script text.
@@ -2467,6 +2520,21 @@ def _to_stderr(line: str) -> None:
 
 
 @dataclass
+class SmsTurn:  # pylint: disable=too-many-instance-attributes
+    """tp#2775: one login's SMS code, from the armed phone to the fill."""
+
+    phone: PhoneSms
+    stop: SiteStop  # the recipe's SMS page
+    host: str  # the RECIPE's host, never one read off the tab
+    reading: bool = True  # ask the phone; False for good once a fill typed
+    why: str = ""  # the last poll's or fill's word (`SMS_ASK`)
+    tries: int = 0  # fills that typed nothing (`page`, `field`)
+    verifying: bool = False  # maybe submitted, the site's answer is not in yet
+    grace_until: float = 0.0
+    reads: int = 0  # page reads since the fill
+
+
+@dataclass
 class Machine:  # pylint: disable=too-many-instance-attributes
     """One Safari login: open a new window, read the page, run steps."""
 
@@ -2511,6 +2579,10 @@ class Machine:  # pylint: disable=too-many-instance-attributes
     wait_code: str = ""
     waited: set[str] = field(default_factory=set)
     notify: Callable[[str], None] = _to_stderr
+    # tp#2775: the site's SMS reader (None = Albert types the code, as
+    # before); `sms` exists once it was armed, right before the login step.
+    phone: PhoneSms | None = None
+    sms: SmsTurn | None = None
 
     # -- safari.py calls ---------------------------------------------------
 
@@ -2633,7 +2705,7 @@ class Machine:  # pylint: disable=too-many-instance-attributes
         return self.before_trigger is not None or bool(self.no_trigger)
 
     # one return per stop; the branches are the page states in check order
-    def _loop(self) -> Outcome:  # pylint: disable=too-many-return-statements,too-many-branches
+    def _loop(self) -> Outcome:  # pylint: disable=too-many-return-statements,too-many-branches,too-many-statements
         idle = polls = 0
         last_host = ""
         while polls < MAX_POLLS:
@@ -2647,6 +2719,9 @@ class Machine:  # pylint: disable=too-many-instance-attributes
             if self._post_submit_wait(host, page):
                 if self.clock() >= self.submit_deadline:
                     return self._stuck("after_submit", host)
+                self.sleep(POLL_S)
+                continue
+            if self._sms_verifying(host, page):
                 self.sleep(POLL_S)
                 continue
             if page is None and self.wait_until:
@@ -2663,6 +2738,8 @@ class Machine:  # pylint: disable=too-many-instance-attributes
             if page["sentinel"] and self.recipe.proves_on(host):
                 return self._sentinel_reached(host)
             hit = self._site_stop(page)
+            if self.sms is not None and hit is not self.sms.stop:
+                self.sms.reading = False  # not the SMS page: the phone is done
             for flag in ALBERT_STOPS:
                 if page[flag] and not _waits_for(hit, flag):
                     return self._end(NEEDS_ALBERT_RC, f"needs_albert_{flag}")
@@ -2746,6 +2823,9 @@ class Machine:  # pylint: disable=too-many-instance-attributes
             return self._end(stop_rc(stop.code), stop.code)
         if key in self.waited and not self.wait_until:
             return self._end(stop_rc(stop.code), stop.code)  # its wait is spent
+        if self.sms is not None and stop is self.sms.stop and self._sms_page(self.sms):
+            self.sleep(POLL_S)
+            return None
         what = WAIT_WHAT.get(stop.code, "approval")
         return self._albert_turn(key, stop.code, stop.wait_s, what)
 
@@ -2795,6 +2875,132 @@ class Machine:  # pylint: disable=too-many-instance-attributes
         )
         return self._end(stop_rc(self.wait_code), self.wait_code)
 
+    # -- the SMS code from the phone (tp#2775) ---------------------------------
+
+    def _sms_arm(self, step: Step) -> None:
+        """Right BEFORE the login step sends the password (nothing can have
+        sent the SMS yet): arm the phone. A phone that does not answer leaves
+        `sms` None: Albert types the code, as without a reader."""
+        stop = next(
+            (s for s in self.recipe.stops if s.code == SMS_STOP and s.wait_s > 0), None
+        )
+        if self.phone is None or stop is None:
+            return
+        why = self.phone.arm()
+        if why:
+            self.notify(f"   ⏳ {self.recipe.site}: {SMS_ASK[why]}")
+            return
+        self.sms = SmsTurn(self.phone, stop, step.host)
+
+    def _sms_first_wait(self, sms: SmsTurn) -> None:
+        """Right after the login step: poll the phone and fill the code
+        without a Safari read in between (each takes a minute on a slow Mac)."""
+        deadline = self.clock() + SMS_FIRST_WAIT_S
+        while True:
+            again = self._sms_round(sms)
+            if not sms.reading or (not again and self.clock() >= deadline):
+                return
+            self.sleep(POLL_S)
+
+    def _sms_page(self, sms: SmsTurn) -> bool:
+        """The page read shows the SMS page. True: read it again, Albert is
+        not needed yet; False: his wait runs, started here with its reason."""
+        if sms.verifying:  # the grace period is over
+            sms.verifying = False
+            self._sms_ask("refused")
+        elif sms.reading and not (self.wait_until and self.clock() >= self.wait_until):
+            if self._sms_round(sms):
+                return True
+        if not self.wait_until and sms.why:
+            self._sms_ask(sms.why)
+        return False
+
+    def _sms_round(self, sms: SmsTurn) -> bool:
+        """One poll of the phone and, with a code, one fill. True: the fill
+        typed nothing and may be tried again. Any other answer of the page
+        ends the reading, so a code is submitted at most once per run."""
+        code, sms.why = sms.phone.poll()
+        if not code:
+            sms.reading = not sms.phone.ended
+            return False
+        answer = self._sms_fill(sms, code)
+        if answer in ("page", "field"):
+            sms.tries += 1
+            sms.why = answer
+            if sms.tries < SMS_FILL_TRIES:
+                return True
+        sms.reading = False
+        if answer in ("clicked", "unclear"):
+            self._sms_submitted(sms, answer == "clicked")
+        elif answer not in ("page", "field") or self.wait_until:
+            self._sms_ask(answer)
+        return False
+
+    def _sms_fill(self, sms: SmsTurn, code: str) -> str:
+        """Fill and submit `code` once: ``clicked``, ``unclicked`` (it is in
+        the field), ``page`` | ``field`` | ``typed`` (nothing was typed),
+        ``stick`` or ``unclear`` (no answer that says so: maybe submitted)."""
+        params = {
+            "otp": SMS_FIELD,
+            "code": code,
+            "submit": SMS_SUBMIT.get(self.recipe.site, ""),
+            "page": sms.stop.text,
+        }
+        body = SMS_FILL_JS.replace("__PARAMS__", json.dumps(params))
+        with private_js(body) as path:
+            reply = self.call(["--eval", path, *self._on(sms.host)])
+        data = json_object(reply.data.get("result")) if reply.rc == 0 else None
+        if data is None or interrupted(reply):
+            return "unclear"
+        why = data.get("why")
+        if data.get("ok") is True and isinstance(data.get("clicked"), bool):
+            return "clicked" if data["clicked"] else "unclicked"
+        if data.get("ok") is False and why in ("page", "field", "typed", "stick"):
+            return str(why)
+        return "unclear"
+
+    def _sms_submitted(self, sms: SmsTurn, sure: bool) -> None:
+        """The code was, or may have been, submitted: the grace period starts,
+        inside Albert's wait but without a request to him."""
+        sms.verifying = True
+        sms.grace_until = self.clock() + POST_SUBMIT_S
+        self._sms_wait(sms.stop)
+        said = "filled and sent" if sure else "the fill gave no clear answer"
+        self.notify(
+            f"▶ {self.recipe.site}: SMS code from the Pixel: {said}, "
+            "waiting for the site"
+        )
+
+    def _sms_verifying(self, host: str, page: dict[str, Any] | None) -> bool:
+        """True while the site may still check the filled code: until
+        `POST_SUBMIT_S` passed AND `SMS_GRACE_READS` pages were read (a slow
+        Mac needs minutes for them), unless the page shows how it ended."""
+        sms = self.sms
+        if sms is None or not sms.verifying or self.clock() >= self.wait_until:
+            return False
+        if page is not None:
+            if page["sentinel"] and self.recipe.proves_on(host):
+                return False
+            if any(page[flag] for flag in ALBERT_STOPS if flag != "sms"):
+                return False
+            sms.reads += 1
+        return self.clock() < sms.grace_until or sms.reads < SMS_GRACE_READS
+
+    def _sms_wait(self, stop: SiteStop) -> None:
+        """Start Albert's wait of `stop` afresh, without a line."""
+        self.waited.add(f"stop:{stop.code}")
+        self.wait_until = self.clock() + stop.wait_s
+        self.wait_code = stop.code
+
+    def _sms_ask(self, why: str) -> None:
+        """Ask Albert in one line that says why, his full wait from now."""
+        assert self.sms is not None
+        self._sms_wait(self.sms.stop)
+        self.notify(
+            f"   ⏳ {self.recipe.site}: {SMS_ASK[why]} "
+            f"(waiting up to {self.sms.stop.wait_s:.0f} s)"
+        )
+
     def _next_step(self, host: str, page: dict[str, Any]) -> int | None:
         for i, step in enumerate(self.recipe.steps):
             if i in self.done or step.host != host or not self._ran(step.after):
@@ -2816,6 +3022,8 @@ class Machine:  # pylint: disable=too-many-instance-attributes
         args = self._step_args(step)
         if args is None:
             return self._end(2, "identity_unconfigured")
+        if step.kind == "login":
+            self._sms_arm(step)
         reply = self.call(args)
         if interrupted(reply) and step.kind in CLIPBOARD_KINDS:
             self.clear_clip()  # a secret may sit in the clipboard
@@ -2846,6 +3054,8 @@ class Machine:  # pylint: disable=too-many-instance-attributes
             self.notify(
                 f"▶ {self.recipe.site}: clicked {step.trigger} on {step.prompt}"
             )
+        if step.kind == "login" and self.sms is not None:
+            self._sms_first_wait(self.sms)
         return None
 
     @staticmethod

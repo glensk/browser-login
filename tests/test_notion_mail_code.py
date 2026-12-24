@@ -101,6 +101,11 @@ def test_the_safari_fill_scripts_are_pinned() -> None:
         hashlib.sha256(s.CODE_FILL_JS.encode()).hexdigest()
         == "d132036ca7cd4c63231807e24ec0e9ae49c24d5283f23a0103b261e933dc5e27"
     )
+    # tp#2775: CODE_FILL_JS plus the `page` and `typed` guards
+    assert (
+        hashlib.sha256(s.SMS_FILL_JS.encode()).hexdigest()
+        == "5cff8bf5dc343320c7dc4ba2fdab425a8b3a3424eb66d94ede0f9298ed679895"
+    )
 
 
 def test_the_safari_code_fill_searches_like_the_function_form() -> None:
@@ -314,6 +319,27 @@ _LATE = (
 )
 
 
+_SMS_FORM = (
+    '<form><input id="otp" value="{}">'
+    + _DIV.format("Anmelden")
+    + _DIV.format("Abbrechen")
+    + _DIV.format("Neuen Code anfordern")
+    + "</form>"
+)
+# (page body, why, the field's value afterwards (True = the code), window.sent)
+_SMS_PAGES = {
+    "sms": ("<h1>Anmeldung mit SMS-Code</h1>" + _SMS_FORM.format(""), "", True, 1),
+    "not-sms": ("<h1>Anmeldung</h1>" + _SMS_FORM.format(""), "page", "", 0),
+    "typed": (
+        "<h1>Anmeldung mit SMS-Code</h1>" + _SMS_FORM.format("12"),
+        "typed",
+        "12",
+        0,
+    ),
+    "no-field": ("<h1>Auswahl Mobiltelefonnummer</h1>", "field", None, 0),
+}
+
+
 @pytest.mark.launches_chrome
 @CHROME
 def test_the_safari_code_fill_variants() -> None:
@@ -359,6 +385,21 @@ def test_the_safari_code_fill_variants() -> None:
             assert page.evaluate("window.sent") == 0
             page.wait_for_timeout(700)
             assert page.evaluate("window.sent") == 1
+            # tp#2775: the SMS form touches only an empty field on the SMS page
+            params = {
+                "otp": s.SMS_FIELD,
+                "code": code,
+                "submit": "Anmelden",
+                "page": s.VISANA_SMS_RE,
+            }
+            sms_js = s.SMS_FILL_JS.replace("__PARAMS__", json.dumps(params))
+            for name, (body, why, value, sent) in _SMS_PAGES.items():
+                page.set_content(_SENT + body)
+                got = json.loads(page.evaluate(sms_js))
+                assert (got["why"], page.evaluate("window.sent")) == (why, sent), name
+                assert got.get("clicked", False) is (sent == 1), name
+                left = page.evaluate("(document.querySelector('#otp') || {}).value")
+                assert left == (code if value is True else value), name
         finally:
             chrome.close()
 
