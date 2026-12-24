@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -604,18 +605,13 @@ def test_a_run_budget_starts_only_calls_that_still_fit(
     now = [0.0]
     started: list[str] = []
 
-    class Done:
-        """A Popen that ends at once."""
+    def communicate(timeout: float) -> tuple[str, str]:
+        assert timeout in (s.ACTION_TIMEOUT_S, s.CREDENTIAL_TIMEOUT_S)
+        return "{}", ""
 
-        returncode = 0
-
-        def communicate(self, timeout: float) -> tuple[str, str]:
-            assert timeout in (s.ACTION_TIMEOUT_S, s.CREDENTIAL_TIMEOUT_S)
-            return "{}", ""
-
-    def popen(argv: list[str], **_kw: Any) -> Done:
-        started.append(argv[1])
-        return Done()
+    def popen(argv: list[str], **_kw: Any) -> SimpleNamespace:
+        started.append(argv[1])  # a safari.py that ends at once
+        return SimpleNamespace(returncode=0, communicate=communicate)
 
     monkeypatch.setattr(s.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(s.subprocess, "Popen", popen)

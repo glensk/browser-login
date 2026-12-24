@@ -2290,8 +2290,8 @@ def test_b13_zoho_push_waits_for_the_approval_then_trusts(
     assert len(lines) == 2 and "push approval" in lines[0]
     assert lines[1] == TRUST_LINE
     # never approved: the push stop's code, a credential run (password sent)
-    fake = w.FakeSafari(recipe, [ZOHO_USER, pw, push])
-    out = _timed(fake, _zoho_plan()).run()
+    unapproved = w.FakeSafari(recipe, [ZOHO_USER, pw, push])
+    out = _timed(unapproved, _zoho_plan()).run()
     assert (out.rc, out.code) == (4, "needs_albert_push")
     assert out.window_open and out.credential
 
