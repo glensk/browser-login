@@ -27,7 +27,7 @@ unlocked and in use) and opens the site's landing page or that page; Safari
 already logged in → no login, it only opens the page (`-O`: prove only, never
 log in). The `-s` sites come from one route table (see -s); a site that can
 never have one shows ⛔ in the Safari column, and `-L SITE -s` names its reason
-(exit 2). Only a CAPTCHA, an SMS code,
+(exit 2). Only a CAPTCHA, an SMS code the run asks for,
 a push / security-key approval (exit 4, named) and the Touch ID touch stay
 yours: a locked vault is the agent's — it runs
 `~/.local/libexec/vault-touchid unlock-safari -a main` (you touch Touch ID once) or onboards the
@@ -71,7 +71,7 @@ Examples:
 Sites on Albert's session (Safari sites, galaxus-de, Notion, Slack, OpenAI,
 claude.ai) are renewed by AGENTS with -L (Notion headlessly, also while Albert
 is away) — never a to-do for Albert, except
-a CAPTCHA, an SMS code or a push / security-key approval (exit 4, named) and
+a CAPTCHA, an SMS code the run asks for or a push / security-key approval (exit 4, named) and
 the Touch ID touch of `~/.local/libexec/vault-touchid unlock-safari -a main` / `broker-add.py`,
 which the agent runs itself when the vault is locked. myfritz,
 immich, abs-albert and aurral are on demand: never checked daily.
@@ -1044,8 +1044,8 @@ def _route_header(rows: list[dict]) -> str:
         "renews the session through Albert's Safari or the magic link; Notion: "
         "headless e-mail code, also while Albert is away; exit 3 only for the "
         "Safari fallback; one run, "
-        "no retries) — never ask Albert to log in: only a CAPTCHA, an SMS code, "
-        "a push / security-key approval and the Touch ID touch are his, and -L "
+        "no retries) — never ask Albert to log in: only a CAPTCHA, an SMS code "
+        "the run asks for, a push / security-key approval and the Touch ID touch are his, and -L "
         "names them; a locked vault is NOT his: -L takes the login from the "
         "broker first, else run `~/.local/libexec/vault-touchid unlock-safari -a main` yourself "
         "(Albert touches Touch ID once); exit 3 = the Mac is locked or idle: "
@@ -1174,7 +1174,8 @@ SAFARI_ROUTES: dict[str, SafariRoute] = {
             ("infomaniak", "https://manager.infomaniak.com"),
             ("zoho-desk", "https://desk.zoho.eu/agent"),
             ("smartsheet", "https://app.smartsheet.com/b/home"),
-            # tp#2761: myVisana; the SMS code is Albert's (the run waits)
+            # tp#2761: myVisana; the SMS code comes from the Pixel (tp#2775),
+            # else Albert types it (the run waits)
             ("visana", "https://my.visana.ch/"),
         )
     },
@@ -6923,7 +6924,9 @@ def build_parser() -> argparse.ArgumentParser:
         "security key); a locked vault is the agent's: `vault-touchid "
         "unlock-safari -a main` (Albert touches once); exit 3 = the Mac is "
         "locked or idle (for notion only before its Safari fallback): retry "
-        "later. With -s: the target is Albert's SAFARI, not the shared "
+        "later; safari_timeout = the Mac was too slow, login state unknown: "
+        "retry later, but never before -Q when the run says quarantined. "
+        "With -s: the target is Albert's SAFARI, not the shared "
         "Chromium (see -s)",
     )
     ap.add_argument(

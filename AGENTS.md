@@ -1,36 +1,27 @@
 # AGENTS.md
 
-Conventions for AI coding agents (and humans) working in this repo.
-
 ## What this is
 
-A single shared, logged-in Chromium (`bin/browser.py`) that CLI tools and AI agents
-drive over the Chrome DevTools Protocol (CDP), plus a generic multi-site auto-login
-framework. It is a **provider**: other repos depend on it, not the reverse. See
-`README.md` for the full story.
+A single shared, logged-in Chromium (`bin/browser.py`, one file) that CLI tools and AI
+agents drive over the Chrome DevTools Protocol (CDP), plus a multi-site auto-login
+framework. A **provider**: other repos depend on it, not the reverse. See `README.md`.
 
 ## Environment
 
-- Python via **`uv`** (preferred over Homebrew/system installs): `uv sync` for a
-  project-local venv. But note `bin/browser.py` **self-bootstraps** its own isolated
-  venv at `~/.cache/claude-browser/venv` on first run, so usually you just run it.
-- One-time browser binary: `uv run playwright install chromium`.
-- Secrets live in the macOS keychain / 1Password and are read at runtime — **never**
-  in `.env` or the source. `.env` is gitignored; `.env.example` documents env vars.
+- Python via **`uv`** (`uv sync`); `bin/browser.py` bootstraps its own venv. Once:
+  `uv run playwright install chromium`.
+- Secrets are read at runtime from the macOS keychain / 1Password — **never** in `.env`
+  or the source.
 
 ## Build / test / lint
 
 - Python: `ruff format bin/ && ruff check bin/ && mypy bin/browser.py && uv run pylint bin/browser.py`
-  (`uv sync` first — pylint has to run inside the project venv so the deferred
-  playwright/pyotp/requests imports resolve).
-- Shell: `shellcheck` (no shell scripts currently)
+  (`uv sync` first). Shell: `shellcheck`.
 - Pre-commit: `pre-commit run --all-files` (gitleaks secret scan)
 - Smoke test: `bin/browser.py -h` must exit 0; `browser.py up && browser.py status`.
-- Full health check: `browser.py doctor` (bounded probe on a disposable tab;
-  asserts the desktop is left untouched). Run it after changes to launch, lifecycle,
-  or coordination code — against a DISPOSABLE instance
-  (`CLAUDE_BROWSER_CACHE_DIR=<tmp> browser.py --cdp-port <free port> up`, then
-  `down`), never the live 9222/9223 browser.
+- Full health check: `browser.py doctor`, after changes to launch, lifecycle, or
+  coordination code — against a DISPOSABLE instance (how: reference), never the live
+  9222/9223 browser.
 
 ## Hard rules (one line each; details in the reference)
 
@@ -81,6 +72,8 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   from a definite logged-out; Safari is driven only through `safari.py` by long options.
   Sole exemption: `-k` keep-alive, `KEEPALIVE_SITES` only, attended, after `-O` said
   `safari_logged_out` (tp#1644 B19; limits: docs/AGENTS_REFERENCE.md). Widen only by Albert.
+- An SMS code is read only by `agent_login_sms.py` (allowlisted sender, only during that
+  site's login) and never logged, printed or stored (tp#2775).
 - `security` (keychain) calls go through `_security_run` only: new session, no timeout,
   never `kill`/`terminate` (tp#504); writes are delete-then-add, never
   `add-generic-password -U`.
@@ -124,12 +117,10 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   "Instances".
 - Write cookies into the shared browser or the access sweep: §Conventions "No Cloudflare
   Access team session…".
-- Need the full text of any hard rule above (including the full health-check wording):
-  `docs/AGENTS_REFERENCE.md` (original sections verbatim, with a rule ledger on top).
+- Need the full text of any rule or section above: the same file.
 
 ## Where things live
 
-- The tool: `bin/browser.py` (single file).
 - Cross-repo overview of who consumes it: `~/obsidian/42-Git/README_AUTOLOGIN.md`.
 - Private/local notes: `CLAUDE.local.md` (gitignored); `CLAUDE.md` is a gitignored
   shim that imports this file.

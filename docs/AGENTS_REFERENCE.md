@@ -531,6 +531,58 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
     `broker-add.py -Y`/`-Z`; Albert only touches Touch ID). safari.py's broker
     refusals map to `broker_unavailable|broker_unattended|broker_rate_limited|held`
     (exit 3) and `broker_refused` (exit 2), read from its JSON `broker` field.
+    An SMS code is his only when the run asks for it (next point).
+  - **SMS codes from the Pixel (tp#2775; today only `visana`).** Not proven on
+    the live page yet (2026-12-24): tests cover it, the first live login is B14.
+    - **Allowlist:** `SMS_SITES` in `agent_login_sms.py` names a site's exact
+      sender and code pattern; changed only by a reviewed commit. It picks the
+      right code for the right site; it is not a privacy boundary.
+    - **When:** `PhoneSms.arm()` notes the phone's own time right before the
+      login step sends the password; `poll()` reads only messages from that
+      sender received after it. A live session, `-O` and scheduled runs never
+      touch the phone. If the Pixel does not answer, `pixel-connect-adb.py` runs
+      once (60 s at most; it re-arms Shizuku on the phone, as always). No
+      message on the phone is changed or marked read.
+    - **Fill:** the phone is polled for up to 30 s after the login step without
+      reading Safari in between, then once per round while the SMS page is
+      open. `SMS_FILL_JS` types only on the recipe's host, on a page that shows
+      the site's SMS text and into an empty field, then clicks the button of
+      `SMS_SUBMIT`. A code is submitted at most once per run: a fill call
+      without a clear answer counts as submitted. A fill that typed nothing
+      (`page`, `field`) is tried three times in total.
+    - **Grace period:** after a submit the run waits at least 30 s and two page
+      reads for the site before it asks Albert.
+    - **Fallback:** every failure ends in one line that says why (`SMS_ASK`)
+      and asks Albert to type the code, press the button or finish the login.
+      His wait is 240 s from that line (phone not armed: from the first read of
+      the SMS page); then exit 4 `needs_albert_sms`, the window stays open, and
+      the site is quarantined, because the password was sent. Never ask him
+      before the run does.
+    - **Where the code goes:** never into output, logs, errors, a command line
+      or a lasting file. The only trace is two 0600 temp files (`private_js`
+      here, `run_js` in safari.py) that exist while the fill call runs; each
+      is deleted in a `finally`. A SIGKILL skips that `finally`.
+    - **What ADB access allows anyway:** the phone trusts this Mac's ADB key, so
+      every process running as Albert can read every SMS, take screenshots, tap,
+      type and change settings, with or without this code. The allowlist binds
+      agent-login only and stops no rogue agent. For a site whose second factor
+      is an SMS, this Mac holds both factors. Albert accepted this.
+  - **A slow Mac (tp#2775).** Limits per safari.py call: `ACTION_TIMEOUT_S`
+    150 s, `CREDENTIAL_TIMEOUT_S` 300 s for `--login` / `--otp`. They lie above
+    safari.py's own limits, so it ends by itself and says why. A keep-alive run
+    has `kal.RUN_BUDGET_S` 1300 s: no call starts that could end later (a
+    `--login` also needs room for the page reads after it); closing our own
+    window or tab always runs.
+    - `safari_timeout` = a time limit was hit. It says nothing about Safari or
+      the login: the state is unknown, never "logged out", never a broken
+      recipe. `--status` is read-only and is asked twice before the code is
+      given. Exit 3 before the login window opens, exit 2 later.
+    - With "quarantined" (or "the quarantine could NOT be written") the
+      password may have been sent: nobody retries, neither an agent nor Albert,
+      before the main session ran `-Q SITE`. Without either line no password
+      was sent: retry later, at a lower load.
+    - In the keep-alive a timeout before the password is a skip: no
+      notification, and it does not count towards the 3 unproven runs.
   - **safari.py is pinned** to mydotfiles' `bin/safari.py`; `SAFARI_PY_BIN` and
     a PATH lookup are honoured only inside pytest (`in_test_mode`).
   - **Credentials:** a credential step runs once. A failure after one
