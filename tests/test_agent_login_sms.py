@@ -1,28 +1,22 @@
-"""tp#2775 B3: agent_login_sms.py — reader, filter, child protocol, probe.
+"""agent_login_sms.py: a login's SMS code from the Pixel over ADB (tp#2775).
 
-Hermetic: a fake Beeper Desktop API on a free loopback port; no real Beeper,
-no real token, no real SMS. Codes are generated per run (no credential-shaped
-literals). In-process runs use a fake clock whose sleep is a poll hook.
+Hermetic: a fake ``adb`` and a fake pixel-connect, no phone and no real SMS.
+Codes are generated per run.
 """
 
 from __future__ import annotations
 
 # pylint: disable=missing-function-docstring,import-error,wrong-import-position
-# pylint: disable=protected-access,redefined-outer-name,too-many-instance-attributes
+# pylint: disable=redefined-outer-name
 import json
-import os
 import secrets
-import signal
+import shlex
 import subprocess
 import sys
-import threading
 import time
-from collections.abc import Callable, Iterator
-from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import traceback
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
@@ -30,541 +24,247 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import agent_login_sms as sms  # noqa: E402
 
-MODULE = Path(__file__).resolve().parent.parent / "agent_login_sms.py"
-TOKEN = "fake-" + secrets.token_hex(8)
-GM = "gmessages_test"
-SENDER = sms.SmsSender(
-    senders=("Visana",),
-    keyword_re=r"(?i)\bvisana\b",
-    code_re=r"(?<!\d)(\d{6})(?!\d)",
-)
+USB = "0A1B2C3D4E"
+WIFI = "192.0.2.7:5555"
+MDNS = "adb-0A1B2C-x (2)._adb-tls-connect._tcp"
+RELAY = "127.0.0.1:15555"
+PHONE_MS = 1_800_000_000_123
+NOTHING = {"out": "No result found.\n"}
+PROVIDER_ERROR = {
+    "out": "",
+    "err": "Error while accessing provider:sms\njava.lang.Exception\n",
+}
+
+FAKE_ADB = """#!{python} -IS
+import json, pathlib, sys
+here = pathlib.Path(__file__).parent
+args = sys.argv[1:]
+with open(here / "adb.log", "a") as fh:
+    fh.write(json.dumps(args) + "\\n")
+phone = json.loads((here / "phone.json").read_text())
+if args == ["devices", "-l"]:
+    print("List of devices attached")
+    for serial in phone["listed"]:
+        print(serial.ljust(22), "device product:tegu model:Pixel_9a device:tegu")
+    print("198.51.100.9:5555 device product:gta model:Tablet device:gta")
+    print("198.51.100.8:5555 offline product:tegu model:Pixel_9a device:tegu")
+    sys.exit(0)
+if args[1] not in phone["alive"]:
+    print("error: device not found", file=sys.stderr)
+    sys.exit(1)
+answer = phone["date" if args[3].startswith("date ") else "sms"]
+sys.stdout.write(answer.get("out", ""))
+sys.stderr.write(answer.get("err", ""))
+"""
+
+FAKE_CONNECT = """#!{python} -IS
+import json, pathlib, sys
+here = pathlib.Path(__file__).parent
+with open(here / "connect.log", "a") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
+after = here / "after_connect.json"
+if after.exists():
+    after.replace(here / "phone.json")
+print("fake output")
+"""
 
 
 def new_code() -> str:
     return str(100000 + secrets.randbelow(900000))
 
 
-def iso(ts: float) -> str:
-    return (
-        datetime.fromtimestamp(ts, tz=timezone.utc)
-        .isoformat(timespec="milliseconds")
-        .replace("+00:00", "Z")
-    )
+def two_codes() -> tuple[str, str]:
+    first = new_code()
+    return first, str(100000 + (int(first) - 100000 + 1) % 900000)
 
 
-class FakeBeeper:
-    """The subset of Beeper's /v1 API the reader uses."""
+def rows(*texts: str) -> dict[str, str]:
+    return {"out": "".join(f"Row: {i} body={t}\n" for i, t in enumerate(texts))}
 
-    def __init__(self) -> None:
-        self.accounts: list[dict[str, Any]] = [
-            {"accountID": GM, "status": "connected"},
-            {"accountID": "whatsapp.x", "status": "connected"},
-        ]
-        self.messages: list[dict[str, Any]] = []
-        self.chats: dict[str, dict[str, Any]] = {}
-        self.requests: list[tuple[str, str, dict[str, str]]] = []
-        self.page_size = 20
-        self.honor_accounts = True
-        self.redirect_to = ""
-        self.lock = threading.Lock()
-        fake = self
 
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_a: Any) -> None:
-                return
+class FakePhone:
+    """What the fake ``adb`` answers, and what it was asked."""
 
-            def _record(self) -> None:
-                with fake.lock:
-                    fake.requests.append(
-                        (self.command, self.path, dict(self.headers.items()))
-                    )
-
-            def do_POST(self) -> None:  # noqa: N802
-                self._record()
-                self.send_response(405)
-                self.end_headers()
-
-            def do_GET(self) -> None:  # noqa: N802
-                self._record()
-                status, body, extra = fake.route(self)
-                self.send_response(status)
-                for k, v in extra.items():
-                    self.send_header(k, v)
-                data = json.dumps(body).encode()
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-
-    def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
-
-    # -- data ---------------------------------------------------------------
-    def chat(self, cid: str, *, phone: str = "", name: str = "Visana") -> None:
-        self.chats[cid] = {
-            "id": cid,
-            "accountID": GM,
-            "type": "single",
-            "participants": {
-                "items": [
-                    {"id": "@me", "isSelf": True},
-                    {"id": "@sender-" + cid, "phoneNumber": phone, "fullName": name},
-                ],
-                "hasMore": False,
-                "total": 2,
-            },
+    def __init__(self, home: Path) -> None:
+        self.home = home
+        self.state: dict[str, Any] = {
+            "listed": [WIFI],
+            "alive": [WIFI],
+            "date": {"out": f"{PHONE_MS}\n"},
+            "sms": NOTHING,
         }
+        self.set()
 
-    def add(
-        self,
-        mid: str,
-        text: str,
-        *,
-        at: float,
-        chat: str = "!c1",
-        sender: str = "Visana",
-        account: str = GM,
-        **extra: Any,
-    ) -> dict[str, Any]:
-        if chat not in self.chats:
-            self.chat(chat, name=sender)
-        msg = {
-            "id": mid,
-            "chatID": chat,
-            "accountID": account,
-            "senderID": "@sender-" + chat,
-            "senderName": sender,
-            "timestamp": iso(at),
-            "sortKey": str(int(at * 1000)),
-            "text": text,
-            "isSender": False,
-            "isDeleted": False,
-            **extra,
-        }
-        with self.lock:
-            self.messages.append(msg)
-        return msg
+    def set(self, **changes: Any) -> None:
+        self.state |= changes
+        (self.home / "phone.json").write_text(json.dumps(self.state))
 
-    # -- routes -------------------------------------------------------------
-    # pylint: disable-next=too-many-return-statements
-    def route(self, req: BaseHTTPRequestHandler) -> tuple[int, Any, dict[str, str]]:
-        url = urlsplit(req.path)
-        q = parse_qs(url.query)
-        if self.redirect_to:
-            return 302, {}, {"Location": self.redirect_to}
-        if url.path == "/v1/info":
-            return 200, {"app": {"name": "Beeper"}, "server": {"status": "running"}}, {}
-        if req.headers.get("Authorization") != "Bearer " + TOKEN:
-            return 401, {"code": "unauthorized"}, {}
-        if url.path == "/v1/accounts":
-            return 200, self.accounts, {}
-        with self.lock:
-            msgs = sorted(self.messages, key=lambda m: m["timestamp"], reverse=True)
-        if url.path == "/v1/messages/search":
-            accs = q.get("accountIDs", [])
-            after = sms.parse_time(q.get("dateAfter", [""])[0]) or 0.0
-            msgs = [
-                m
-                for m in msgs
-                if (not self.honor_accounts or m["accountID"] in accs)
-                and (sms.parse_time(m["timestamp"]) or 0) > after
-                and not m["isSender"]
-            ]
-            return 200, self._paged(msgs, q, with_chats=True), {}
-        if url.path == "/v1/chats":
-            accs = q.get("accountIDs", [])
-            rows = []
-            for cid, chat in self.chats.items():
-                times = [m["timestamp"] for m in msgs if m["chatID"] == cid]
-                if chat["accountID"] in accs and times:
-                    rows.append({**chat, "lastActivity": max(times)})
-            rows.sort(key=lambda c: c["lastActivity"], reverse=True)
-            return 200, self._paged(rows, q), {}
-        if url.path.startswith("/v1/chats/") and url.path.endswith("/messages"):
-            cid = unquote(url.path[len("/v1/chats/") : -len("/messages")])
-            return 200, self._paged([m for m in msgs if m["chatID"] == cid], q), {}
-        return 404, {}, {}
+    def set_after_connect(self, **changes: Any) -> None:
+        (self.home / "after_connect.json").write_text(json.dumps(self.state | changes))
 
-    def _paged(
-        self,
-        rows: list[dict[str, Any]],
-        q: dict[str, list[str]],
-        with_chats: bool = False,
-    ) -> dict[str, Any]:
-        start = int(q.get("cursor", ["0"])[0])
-        page = rows[start : start + self.page_size]
-        more = start + self.page_size < len(rows)
-        out: dict[str, Any] = {
-            "items": page,
-            "hasMore": more,
-            "oldestCursor": str(start + self.page_size) if more else None,
-            "newestCursor": None,
-        }
-        if with_chats:
-            out["chats"] = {
-                m["chatID"]: self.chats[m["chatID"]]
-                for m in page
-                if m["chatID"] in self.chats
-            }
-        return out
+    def _log(self, name: str) -> list[list[str]]:
+        path = self.home / name
+        lines = path.read_text().splitlines() if path.exists() else []
+        return [json.loads(line) for line in lines]
+
+    def calls(self) -> list[list[str]]:
+        return self._log("adb.log")
+
+    def queries(self) -> list[list[str]]:
+        return [c for c in self.calls() if c[-1].startswith("content ")]
+
+    def connects(self) -> list[list[str]]:
+        return self._log("connect.log")
 
 
 @pytest.fixture
-def fake() -> Iterator[FakeBeeper]:
-    server = FakeBeeper()
-    yield server
-    server.close()
+def phone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakePhone:
+    for name, source in (("adb", FAKE_ADB), ("pixel-connect", FAKE_CONNECT)):
+        path = tmp_path / name
+        path.write_text(source.replace("{python}", sys.executable))
+        path.chmod(0o755)
+    monkeypatch.setattr(sms, "ADB", str(tmp_path / "adb"))
+    monkeypatch.setattr(sms, "PIXEL_CONNECT", tmp_path / "pixel-connect")
+    return FakePhone(tmp_path)
 
 
-class Clock:
-    """A fake clock from real now; each sleep advances it and runs the hook
-    for that poll number (1-based)."""
-
-    def __init__(self, hooks: dict[int, Callable[[], object]] | None = None) -> None:
-        self.now = time.time()
-        self.polls = 0
-        self.hooks = hooks or {}
-
-    def __call__(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.now += seconds
-        self.polls += 1
-        hook = self.hooks.get(self.polls)
-        if hook:
-            hook()
+def armed() -> sms.PhoneSms:
+    reader = sms.PhoneSms("visana")
+    assert reader.arm() == ""
+    return reader
 
 
-def run_wait(
-    fake: FakeBeeper,
-    clock: Clock,
-    sender: sms.SmsSender = SENDER,
-    wait_s: float = 40,
-) -> list[dict[str, Any]]:
-    lines: list[dict[str, Any]] = []
-    sms.wait_code(
-        sms.Beeper(fake.port, TOKEN),
-        sender,
-        wait_s,
-        lines.append,
-        clock=clock,
-        sleep=clock.sleep,
-    )
-    return lines
+def test_newest_code_after_the_start_wins(phone: FakePhone) -> None:
+    """After "send a new code" the older code is refused by the site, so the
+    newest message must win, also when its text spans two lines (WebOTP)."""
+    new, old = two_codes()
+    reader = armed()
+    assert reader.poll() == ("", "no_sms")
+    phone.set(sms=rows(f"Code: {new}\n@visana.ch #{new}", f"Code: {old}"))
+    assert reader.poll() == (new, "")
+    # a newer message without a code does not hide the code
+    phone.set(sms=rows("Hello\nfrom Visana", f"Code: {old}"))
+    assert reader.poll() == (old, "")
 
 
-def test_releases_one_new_code_from_the_allowlisted_sender(fake: FakeBeeper) -> None:
-    code = new_code()
-    clock = Clock()
-    clock.hooks[1] = lambda: fake.add("m1", f"Ihr Visana Code: {code}", at=clock.now)
-    lines = run_wait(fake, clock)
-    assert lines == [{"armed": True}, {"ok": True, "code": code}]
-    assert clock.polls == 2  # seen in poll 1, released on the repeat in poll 2
-
-
-def test_baseline_code_is_never_released(fake: FakeBeeper) -> None:
-    code = new_code()
-    clock = Clock()
-    fake.add("old", f"Visana Code {code}", at=clock.now - 10)
-    clock.hooks[1] = lambda: fake.add("new", f"Visana Code {code}", at=clock.now)
-    lines = run_wait(fake, clock, wait_s=20)
-    assert lines == [{"armed": True}, {"ok": False, "why": "timeout"}]
-
-
-def test_new_chat_id_per_sms_still_matches(fake: FakeBeeper) -> None:
-    old, code = new_code(), new_code()
-    clock = Clock()
-    fake.add("old", f"Visana Code {old}", at=clock.now - 10, chat="!a")
-    clock.hooks[1] = lambda: fake.add(
-        "new", f"Visana Code {code}", at=clock.now, chat="!b"
-    )
-    lines = run_wait(fake, clock)
-    assert "!b" not in {m["chatID"] for m in fake.messages[:1]}
-    assert lines[-1] == {"ok": True, "code": code}
-
-
-def test_backfilled_old_sms_with_fresh_id_is_ignored(fake: FakeBeeper) -> None:
-    code = new_code()
-    clock = Clock()
-    sender = sms.SmsSender(
-        senders=SENDER.senders,
-        keyword_re=SENDER.keyword_re,
-        code_re=SENDER.code_re,
-        time_field="originalTimestamp",
-    )
-    # the bridge delivers it now, but the SMS itself is two minutes old
-    clock.hooks[1] = lambda: fake.add(
-        "bf",
-        f"Visana Code {code}",
-        at=clock.now,
-        originalTimestamp=iso(clock.now - 120),
-    )
-    lines = run_wait(fake, clock, sender, wait_s=20)
-    assert lines[-1] == {"ok": False, "why": "timeout"}
-
-
-def test_search_pages_to_the_end(fake: FakeBeeper) -> None:
-    code = new_code()
-    clock = Clock()
-    fake.page_size = 1
-
-    def arrive() -> None:
-        fake.add("sms", f"Visana Code {code}", at=clock.now - 1)
-        fake.add("x1", "hello", at=clock.now, sender="Bob", chat="!bob")
-
-    clock.hooks[1] = arrive
-    lines = run_wait(fake, clock)
-    assert lines[-1] == {"ok": True, "code": code}
-    assert any("cursor=1" in p for _m, p, _h in fake.requests)
-
-
-def test_other_network_same_text_is_ignored(fake: FakeBeeper) -> None:
-    code = new_code()
-    clock = Clock()
-    fake.honor_accounts = False  # the reader's own filter must hold
-    clock.hooks[1] = lambda: fake.add(
-        "wa", f"Visana Code {code}", at=clock.now, account="whatsapp.x"
-    )
-    lines = run_wait(fake, clock, wait_s=20)
-    assert lines[-1] == {"ok": False, "why": "timeout"}
-
-
-def test_unlisted_sender_and_missing_keyword_are_ignored(fake: FakeBeeper) -> None:
-    clock = Clock()
-
-    def arrive() -> None:
-        fake.add("u1", f"Visana Code {new_code()}", at=clock.now, sender="Mallory")
-        fake.add("u2", f"Ihr Code {new_code()}", at=clock.now, chat="!c2")
-        fake.add("u3", f"Visana {new_code()}", at=clock.now, sender="Visanax")
-
-    clock.hooks[1] = arrive
-    lines = run_wait(fake, clock, wait_s=20)
-    assert lines[-1] == {"ok": False, "why": "timeout"}
-
-
-def test_two_new_codes_is_several_no_code(fake: FakeBeeper) -> None:
-    clock = Clock()
-
-    def arrive() -> None:
-        fake.add("n1", f"Visana Code {new_code()}", at=clock.now)
-        fake.add("n2", f"Visana Code {new_code()}", at=clock.now)
-
-    clock.hooks[1] = arrive
-    lines = run_wait(fake, clock)
-    assert lines == [{"armed": True}, {"ok": False, "why": "several"}]
-
-
-def test_code_must_repeat_in_two_polls(fake: FakeBeeper) -> None:
-    code = new_code()
-    clock = Clock()
-    msg: dict[str, Any] = {}
-    clock.hooks[1] = lambda: msg.update(
-        fake.add("m", f"Visana Code {code}", at=clock.now)
-    )
-    clock.hooks[2] = fake.messages.clear  # gone before the repeat
-    lines = run_wait(fake, clock, wait_s=20)
-    assert lines[-1] == {"ok": False, "why": "timeout"}
-    assert code not in json.dumps(lines)
-
-
-def test_no_gmessages_account_is_no_account_before_armed(fake: FakeBeeper) -> None:
-    fake.accounts = [{"accountID": "whatsapp.x"}, {"accountID": "signal.y"}]
-    lines = run_wait(fake, Clock())
-    assert lines == [{"ok": False, "why": "no_account"}]
-
-
-def test_missing_token_is_token_before_armed(fake: FakeBeeper) -> None:
-    lines: list[dict[str, Any]] = []
-    sms.wait_code(sms.Beeper(fake.port, "wrong"), SENDER, 10, lines.append)
-    assert lines == [{"ok": False, "why": "token"}]
-
-
-def test_only_get_to_loopback_and_no_redirect(fake: FakeBeeper) -> None:
-    other = FakeBeeper()
-    try:
-        fake.redirect_to = f"http://127.0.0.1:{other.port}/v1/accounts"
-        client = sms.Beeper(fake.port, TOKEN)
-        assert client.base == f"http://127.0.0.1:{fake.port}"
-        with pytest.raises(sms.BeeperError, match="redirect"):
-            client.get("/v1/accounts")
-        with pytest.raises(sms.BeeperError):
-            client.get("https://example.invalid/v1/accounts")
-        lines = run_wait(fake, Clock())
-        assert lines == [{"ok": False, "why": "unreadable"}]
-        assert not other.requests  # the token never followed the redirect
-        assert fake.requests and {m for m, _p, _h in fake.requests} == {"GET"}
-    finally:
-        other.close()
-
-
-def _env(fake: FakeBeeper, tmp_path: Path, token: str | None) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k != sms.TOKEN_ENV}
-    env[sms.PORT_ENV] = str(fake.port)
-    env["AGENT_LOGIN_STATE_FILE"] = str(tmp_path / "last-check.json")
-    if token is not None:
-        env[sms.TOKEN_ENV] = token
-    return env
-
-
-def test_check_never_reads_the_token(fake: FakeBeeper, tmp_path: Path) -> None:
-    cmd = [sys.executable, "-I", str(MODULE), "-c"]
-    res = subprocess.run(
-        cmd,
-        env=_env(fake, tmp_path, None),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert res.returncode == 0, res.stderr
-    assert res.stdout.strip() == "gmessages: unknown"
-    (tmp_path / sms.LAST_NAME).write_text("filled\n", encoding="utf-8")
-    # even with a token in the environment, -c sends none
-    res = subprocess.run(
-        cmd,
-        env=_env(fake, tmp_path, TOKEN),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert res.stdout.strip() == "gmessages: last:filled"
-    assert [p for _m, p, _h in fake.requests] == ["/v1/info", "/v1/info"]
-    assert all("Authorization" not in h for _m, _p, h in fake.requests)
-    fake.close()
-    res = subprocess.run(
-        cmd,
-        env=_env(fake, tmp_path, None),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert (res.returncode, res.stdout.strip()) == (1, "gmessages: unreachable")
-    fake.server.server_close()
-
-
-def test_record_last_refuses_anything_but_an_outcome_word(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("mac_offset_s", [0, 600, -600])
+def test_query_is_narrow(
+    phone: FakePhone, monkeypatch: pytest.MonkeyPatch, mac_offset_s: int
 ) -> None:
-    monkeypatch.setenv("AGENT_LOGIN_STATE_FILE", str(tmp_path / "x.json"))
-    sms.record_last("off:no_account")
-    assert sms.read_last() == "off:no_account"
-    assert (tmp_path / sms.LAST_NAME).stat().st_mode & 0o777 == 0o600
-    with pytest.raises(ValueError):
-        sms.record_last(new_code())
+    """An unquoted `>` would redirect on the phone, a wider filter would read
+    other messages, and a start taken from the Mac's clock would be wrong."""
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now + mac_offset_s)
+    armed().poll()
+    ((_s, serial, shell, remote),) = phone.queries()
+    assert (serial, shell) == (WIFI, "shell")
+    assert shlex.split(remote) == [
+        *("content", "query", "--uri", "content://sms/inbox"),
+        *("--projection", "body"),
+        *("--where", f"address='Visana' AND date>{PHONE_MS}"),
+        *("--sort", "date DESC"),
+    ]
 
 
-def run_probe(fake: FakeBeeper, clock: Clock, wait_s: float = 12) -> int:
-    return sms.probe(
-        sms.Beeper(fake.port, TOKEN),
-        SENDER,
-        wait_s,
-        print,
-        clock=clock,
-        sleep=clock.sleep,
-    )
+def test_message_without_exactly_one_code_is_no_code(phone: FakePhone) -> None:
+    """A wrong number must never be filled in: only anchored codes count, two
+    different ones are ambiguous, and the same code twice is one code."""
+    code, other = two_codes()
+    reader = armed()
+    for text in (
+        f"Code: {code}\n@visana.ch #{other}",
+        f"Your reference is {code}",
+        f"Code: {code}7",
+        "NULL",
+    ):
+        phone.set(sms=rows(text))
+        assert reader.poll() == ("", "no_code")
+    phone.set(sms=rows(f"Reference {other}. Code: {code}\n@visana.ch #{code}"))
+    assert reader.poll() == (code, "")
 
 
-def test_probe_never_prints_text_or_digits(
-    fake: FakeBeeper, capsys: pytest.CaptureFixture[str]
+def test_unreachable_phone_runs_pixel_connect_once(
+    phone: FakePhone, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A sleeping Wi-Fi link is restored once; a phone that stays away must
+    end in Albert's fallback instead of a retry loop."""
+    phone.set(listed=[], alive=[])
+    reader = sms.PhoneSms("visana")
+    assert reader.arm() == "unreachable"
+    assert phone.connects() == [["--no-fritzbox", "--no-storage", "--no-syncthing"]]
+    asked = len(phone.calls())
+    assert reader.ended and reader.poll() == ("", "unreadable")
+    assert len(phone.calls()) == asked  # not armed: the phone is left alone
+
+    phone.set_after_connect(listed=[WIFI], alive=[WIFI])
+    assert reader.arm() == "" and not reader.ended
+    assert len(phone.connects()) == 2
+
+    monkeypatch.setattr(sms, "ADB", str(phone.home / "missing"))
+    assert reader.arm() == "no_adb"
+    assert len(phone.connects()) == 2
+
+
+def test_two_transports(phone: FakePhone) -> None:
+    """adb lists dead links as usable and the phone changes links between
+    polls: the next one in pixel-connect's order must take over."""
     code = new_code()
-    text = f"Ihr Visana Bestaetigungscode lautet {code}"
-    clock = Clock()
-    clock.hooks[1] = lambda: fake.add("v1", text, at=clock.now - 2, chat="!v")
-    assert run_probe(fake, clock) == 0
-    out, err = capsys.readouterr()
-    for stream in (out, err):
-        assert code not in stream and "Bestaetigungscode" not in stream
-    rows = [json.loads(line) for line in out.splitlines()]
-    hits = [r for r in rows if "via" in r]
-    assert {r["via"] for r in hits} == {"search", "chats"}
-    assert all(r["digit_runs"] == [6] and r["chatID"] == "!v" for r in hits)
-    assert [r["chat_seen_before"] for r in hits] == [False, True]
-    assert all(0 < r["times"]["timestamp"] <= 4 for r in hits)
+    listed = [RELAY, MDNS, WIFI, USB]
+    phone.set(listed=listed, alive=[RELAY, MDNS], sms=rows(f"Code: {code}"))
+    assert sms.phone_serials() == [USB, WIFI, MDNS, RELAY]
+    reader = armed()
+    assert reader.poll() == (code, "")
+    assert [c[1] for c in phone.queries()] == [MDNS]
+
+    phone.set(alive=[RELAY])
+    assert reader.poll() == ("", "unreadable")
+    assert reader.poll() == (code, "")
+    assert phone.queries()[-1][1] == RELAY
+    assert not phone.connects()
 
 
-def test_probe_prints_nothing_about_other_messages(
-    fake: FakeBeeper, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("answer", [PROVIDER_ERROR, {"out": ""}, {"out": "Usage\n"}])
+def test_provider_error_with_exit_0_is_unreadable(
+    phone: FakePhone, answer: dict[str, str]
 ) -> None:
-    phone = "+4179" + str(1000000 + secrets.randbelow(8999999))
-    chat = "!other-" + secrets.token_hex(4)
-    clock = Clock()
-
-    def arrive() -> None:
-        fake.chat(chat, phone=phone, name="Friend")
-        fake.add("o1", f"call me at {phone}", at=clock.now, chat=chat, sender="Friend")
-
-    clock.hooks[1] = arrive
-    assert run_probe(fake, clock) == 0
-    out, err = capsys.readouterr()
-    for stream in (out, err):
-        assert phone not in stream and chat not in stream and "Friend" not in stream
-    assert out.count("other message (ignored)") == 1
+    """`content` exits 0 on errors: reporting them as "no SMS" would hide a
+    broken reader. Three in a row end the reading, a good poll resets that."""
+    reader = armed()
+    for good in (True, False):
+        phone.set(sms=answer)
+        for _ in range(2):
+            assert reader.poll() == ("", "unreadable") and not reader.ended
+        if good:
+            phone.set(sms=NOTHING)
+            assert reader.poll() == ("", "no_sms")
+    assert reader.poll() == ("", "unreadable") and reader.ended
 
 
-def test_child_prints_only_protocol_lines_and_exits_on_closed_pipe(
-    fake: FakeBeeper, tmp_path: Path
+def test_no_code_or_text_in_errors_or_output(
+    phone: FakePhone,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
 ) -> None:
-    fake.add("old", f"Visana Code {new_code()}", at=time.time() - 5)
-    cmd = [sys.executable, "-I", str(MODULE), "-w", "visana", "-t", "60"]
-    env = _env(fake, tmp_path, TOKEN)
-    for how in ("stdin", "sigterm"):
-        start = time.monotonic()
-        with subprocess.Popen(
-            cmd,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        ) as child:
-            assert child.stdout is not None and child.stdin is not None
-            assert json.loads(child.stdout.readline()) == {"armed": True}
-            if how == "stdin":
-                child.stdin.close()
-            else:
-                child.send_signal(signal.SIGTERM)
-            rc = child.wait(timeout=15)
-            rest = child.stdout.read()
-            err = child.stderr.read() if child.stderr else ""
-        assert (rc, rest, err) == (0, "", ""), how
-        assert time.monotonic() - start < 15
-    # no token: one protocol line, nothing else
-    res = subprocess.run(
-        cmd,
-        env=_env(fake, tmp_path, None),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert (res.stdout, res.stderr) == ('{"ok": false, "why": "token"}\n', "")
+    """A TimeoutExpired carries the partial output, here an SMS: neither the
+    raised error, its chain nor the terminal may show it."""
+    code = new_code()
+    text = f"Code: {code}"
+    phone.set(sms=rows(text))
+    reader = armed()
+    assert reader.poll() == (code, "")
+    phone.set(sms={"out": f"junk {text}\n", "err": f"{text}\n"})
+    with pytest.raises(sms.SmsError, match="^unreadable$") as junk:
+        sms.query_inbox(WIFI, sms.SMS_SITES["visana"], PHONE_MS)
 
+    def times_out(cmd: list[str], **_kw: Any) -> None:
+        raise subprocess.TimeoutExpired(cmd, 1, output=text, stderr=text)
 
-def test_help_and_bad_arguments() -> None:
-    res = subprocess.run(
-        [sys.executable, "-I", str(MODULE), "-h"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert res.returncode == 0 and "-w visana" in res.stdout
-    for argv in (["-w", "nosuch"], ["-w", "visana", "-t", "361"]):
-        res = subprocess.run(
-            [sys.executable, "-I", str(MODULE), *argv],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-        assert res.returncode == 2
+    monkeypatch.setattr(subprocess, "run", times_out)
+    with pytest.raises(sms.SmsError, match="^unreachable$") as late:
+        sms.query_inbox(WIFI, sms.SMS_SITES["visana"], PHONE_MS)
+    for err in (junk.value, late.value):
+        assert err.__context__ is None and err.__cause__ is None
+        assert code not in "".join(traceback.format_exception(err))
+    assert reader.poll() == ("", "unreadable")
+    assert code not in repr(vars(reader))
+    assert capfd.readouterr() == ("", "")
