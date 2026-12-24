@@ -9,7 +9,10 @@ Each gives a one-line ❌ with the exact fix, or nothing:
   changed binary, and every vault write fails with "bw status (pinned CLI)
   failed" until ``build.sh`` runs again. The build stamp
   (``~/.local/libexec/vault-touchid.stamp``: a ``# vault-touchid build stamp
-  v1`` header, then ``<sha256>  <absolute path>`` rows) tells which.
+  v1`` header, then ``<sha256>  <absolute path>`` rows) tells which. An install
+  signed with a certificate is nix-config's build (its pins are store paths, a
+  home-manager switch rebuilds it): the stamp beside it is a leftover of the
+  last hand build and is not judged, as in ``build.sh -c`` ("managed:").
 * **python user site**: a new python minor version starts with an EMPTY user
   site (``~/Library/Python/3.X/lib/python/site-packages``); the scripts that
   imported a package from the old one break. The fix pins every missing
@@ -19,7 +22,7 @@ Each gives a one-line ❌ with the exact fix, or nothing:
 
 A stale build is also rebuilt after every home-manager switch by credentials'
 ``bin/vault-touchid-refresh.py``; this module never runs a build or an install.
-Stdlib only, no subprocess, no network.
+Stdlib only, no network; the one subprocess is a read-only ``codesign -d``.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import hashlib
 import os
 import re
 import site
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -135,6 +139,25 @@ def _runtime_name(path: Path) -> str | None:
     )
 
 
+def nix_managed(binary: Path) -> bool:
+    """Is `binary` signed with a certificate (nix-config's signed build)?
+    build.sh's own test: an ad hoc signature has no ``Authority=`` line. An
+    unreadable signature is False: the stamp is judged then."""
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/codesign", "-d", "--verbose=2", str(binary)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0 and any(
+        line.startswith("Authority=") for line in proc.stderr.splitlines()
+    )
+
+
 def vault_touchid_finding(
     stamp: Path = VAULT_TOUCHID_STAMP,
     links: dict[str, Path] | None = None,
@@ -145,7 +168,8 @@ def vault_touchid_finding(
     hash to its pin, and the runtime links must still name the pinned
     runtimes.
 
-    No stamp at all = the helper is not installed here: nothing to report."""
+    No stamp at all = the helper is not installed here: nothing to report;
+    neither is a nix-managed install (`nix_managed`)."""
     try:
         text = stamp.read_text(encoding="utf-8")
     except OSError:
@@ -169,7 +193,7 @@ def vault_touchid_finding(
             stale.append(f"{name} upgraded")
     if other:
         stale.append(f"{other} other pinned file(s) changed")
-    if not stale:
+    if not stale or nix_managed(stamp.with_suffix("")):
         return None
     return Finding(
         f"vault-touchid is stale after a runtime upgrade ({', '.join(stale)}); "

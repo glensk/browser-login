@@ -1409,7 +1409,10 @@ login as `safari-agent`; a guided login as `guided`.
   daily run. Agents call `browser.py login myfritz` when they need it. The same
   list (`ON_DEMAND_SITES` in `agent-login.py`) holds logins no script or job
   uses: `immich` (server switched off, tp#183), `abs-albert`, `aurral`, `github`
-  (work goes through `gh`), `zoho-desk` (its API). Their vault items, sessions and quarantines are untouched. To have one checked daily
+  (work goes through `gh`), `zoho-desk` (its API), `gitlab-com` and
+  `gitlab-sdsc-glensk` (`glab`, tokens), `authentik-glensk` (API token),
+  `switch-engines` (legacy portal), `tutti` (scripts read its public pages).
+  `anibis` stays daily: sdsc/email's `anibis_renew.py` needs it. Their vault items, sessions and quarantines are untouched. To have one checked daily
   again, take it out of the list and, if quarantined, run `-Q SITE`.
 - **Refresh pass:** `-R` runs as the LaunchAgent `com.albert.agent-login-refresh`,
   every 6 h, and only while the daily job is loaded. It renews refreshable

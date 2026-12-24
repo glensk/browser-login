@@ -73,8 +73,8 @@ claude.ai) are renewed by AGENTS with -L (Notion headlessly, also while Albert
 is away) — never a to-do for Albert, except
 a CAPTCHA, an SMS code the run asks for or a push / security-key approval (exit 4, named) and
 the Touch ID touch of `~/.local/libexec/vault-touchid unlock-safari -a main` / `broker-add.py`,
-which the agent runs itself when the vault is locked. myfritz,
-immich, abs-albert and aurral are on demand: never checked daily.
+which the agent runs itself when the vault is locked. Sites no script uses
+(ON_DEMAND_SITES: myfritz, github, tutti, …) are on demand: never checked daily.
 
 Where a login broke: every check records its PHASE (precheck, limiter, vault,
 recipe, submit, profile-proof, broker-proof, bundle-export, cookie-inject,
@@ -228,10 +228,25 @@ ASSISTED_FLOW = "assisted"
 # stale by the evening). `-c` neither checks nor logs them in.
 # tp#3651 (2026-12-23): also logins no script or job uses — immich (its server
 # is switched off, tp#183), abs-albert, aurral, github (work goes through `gh`),
-# zoho-desk (its API). Vault items, sessions and quarantines are untouched; to
-# have one checked again, take it out here.
+# zoho-desk (its API), gitlab-com and gitlab-sdsc-glensk (`glab`, tokens),
+# authentik-glensk (API token), switch-engines (legacy portal), tutti (scripts
+# read its public pages). Not anibis: sdsc/email's anibis_renew.py needs it.
+# Vault items, sessions and quarantines are untouched; to have one checked
+# again, take it out here.
 ON_DEMAND_SITES = frozenset(
-    {"myfritz", "immich", "abs-albert", "aurral", "github", "zoho-desk"}
+    {
+        "myfritz",
+        "immich",
+        "abs-albert",
+        "aurral",
+        "authentik-glensk",
+        "github",
+        "gitlab-com",
+        "gitlab-sdsc-glensk",
+        "switch-engines",
+        "tutti",
+        "zoho-desk",
+    }
 )
 # One id per agent-login run: a site's failed checks count as two in a row
 # only from two different runs (agent_login_state.record_check, WS1b O10).

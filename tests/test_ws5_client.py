@@ -45,6 +45,13 @@ al = _script("agent-login.py")
 GITLAB = ("gitlab-sdsc-admin", "gitlab-sdsc-glensk", "gitlab-sdsc-test")
 
 
+@pytest.fixture(autouse=True)
+def _gitlab_is_checked_daily(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`gitlab-sdsc-glensk` stands for any multi-account site in these tests."""
+    daily = al.ON_DEMAND_SITES - {"gitlab-sdsc-glensk"}
+    monkeypatch.setattr(al, "ON_DEMAND_SITES", daily)
+
+
 def _item(site: str, *hosts: str, **kw: Any) -> dict:
     """A broker `sites` entry: cookie hosts, fill origins on the first host,
     a sentinel (as the live view advertises them)."""

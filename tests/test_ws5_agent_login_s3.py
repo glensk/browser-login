@@ -54,9 +54,11 @@ GL = ("gitlab-sdsc-admin", "gitlab-sdsc-glensk", "gitlab-sdsc-test")
 
 
 @pytest.fixture(autouse=True)
-def _github_is_checked_daily(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`github` stands for any ordinary single-account site in these tests."""
-    monkeypatch.setattr(al, "ON_DEMAND_SITES", al.ON_DEMAND_SITES - {"github"})
+def _test_sites_are_checked_daily(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`github` stands for any ordinary single-account site in these tests,
+    `gitlab-sdsc-glensk` for any multi-account one."""
+    daily = al.ON_DEMAND_SITES - {"github", "gitlab-sdsc-glensk"}
+    monkeypatch.setattr(al, "ON_DEMAND_SITES", daily)
 
 
 def _entry(site: str, host: str, **kw: Any) -> dict:

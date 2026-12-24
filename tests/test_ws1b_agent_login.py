@@ -880,7 +880,11 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_vault_touchid_stale_after_an_upgrade(tmp_path: Path) -> None:
+def test_vault_touchid_stale_after_an_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A changed pin is stale, except beside a nix-signed install, whose
+    leftover hand-build stamp made the daily job exit 1 every day."""
     py = tmp_path / "uv/python/cpython-3.15.2-macos-aarch64-none/bin/python3.15"
     py.parent.mkdir(parents=True)
     py.write_bytes(b"old")
@@ -902,6 +906,16 @@ def test_vault_touchid_stale_after_an_upgrade(tmp_path: Path) -> None:
     found = tc.vault_touchid_finding(stamp, links={}, build=Path("/x/build.sh"))
     assert found is not None and "python3 changed" in found.what
     assert found.line().endswith("fix: /x/build.sh") and found.level == "fail"
+    signature = "Authority=nix-config Code Signing\n"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            tc.subprocess,
+            "run",
+            lambda cmd, **_kw: tc.subprocess.CompletedProcess(
+                cmd, 0, "", signature if cmd[-1] == str(stamp)[:-6] else ""
+            ),
+        )
+        assert tc.vault_touchid_finding(stamp, links={}) is None
     stamp.write_text("# something else\n")
     found = tc.vault_touchid_finding(stamp, links={})
     assert found is not None and found.unknown and found.level == "unknown"
