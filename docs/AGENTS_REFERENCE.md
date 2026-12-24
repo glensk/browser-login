@@ -28,8 +28,9 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
 - Python via **`uv`** (preferred over Homebrew/system installs): `uv sync` for a
   project-local venv. But note `bin/browser.py` **self-bootstraps** its own isolated
   venv at `~/.cache/claude-browser/venv` on first run, so usually you just run it.
-- `.python-version` pins `uv` to Python 3.14: the locked greenlet, which Playwright needs,
-  crashes the interpreter on 3.15. Raise it once a greenlet that runs there is locked.
+- `.python-version` pins `uv` and a new `bin/browser.py` venv to Python 3.14: the locked
+  greenlet, which Playwright needs, crashes the interpreter on 3.15. Raise it once a
+  greenlet that runs there is locked.
 - One-time browser binary: `uv run playwright install chromium`.
 - Secrets live in the macOS keychain / 1Password and are read at runtime — **never**
   in `.env` or the source. `.env` is gitignored; `.env.example` documents env vars.

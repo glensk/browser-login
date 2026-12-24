@@ -1369,11 +1369,24 @@ def _check_close_args(pcl: argparse.ArgumentParser, args: argparse.Namespace) ->
         pcl.error("-i/--id takes CDP target ids, not URLs")
 
 
+PYTHON_VERSION_FILE = Path(__file__).resolve().parent.parent / ".python-version"
+
+
+def _pinned_python() -> str:
+    """The repo's `.python-version`, "" without one (a copy of this file alone)."""
+    try:
+        return PYTHON_VERSION_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 def ensure_deps():  # literal "def ensure_deps():" required by pre-commit hook
     """Auto-create an isolated venv (NOT cscs-api's) and re-exec into it.
 
     Browser deps (playwright) are heavy, so they live in a dedicated venv under
-    ~/.cache to avoid bloating the cscs-api client's .venv.
+    ~/.cache to avoid bloating the cscs-api client's .venv. A new venv gets the
+    repo's pinned Python, whatever the current folder is (`uv venv` alone reads
+    the pin of the folder it runs in).
     """
     try:
         import playwright  # noqa: F401  # pylint: disable=unused-import
@@ -1415,11 +1428,14 @@ def ensure_deps():  # literal "def ensure_deps():" required by pre-commit hook
         "First run: creating browser venv (playwright, requests, pyotp, websockets)...",
         file=sys.stderr,
     )
+    pin = _pinned_python()
+    pin_args = ["--python", pin] if pin else []
     try:
-        subprocess.run(["uv", "venv", str(venv_dir)], check=True)
+        subprocess.run(["uv", "venv", *pin_args, str(venv_dir)], check=True)
         _pip_install()
     except (FileNotFoundError, subprocess.CalledProcessError):
-        subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)
+        base = (shutil.which(f"python{pin}") if pin else None) or sys.executable
+        subprocess.run([base, "-m", "venv", str(venv_dir)], check=True)
         _pip_install()
     os.execv(str(venv_python), [str(venv_python), *sys.argv])
 
