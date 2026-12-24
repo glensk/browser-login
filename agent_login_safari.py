@@ -218,10 +218,13 @@ NOTION_MAIL_ENV = {"SDSC_EMAIL_NO_AUTO_AUTH": "1"}
 # safari.py's worst case per call (its defaults): the vault lock (60 s), the
 # vault search (10 s) and two copies (menu 3 s + clipboard 5 s each), the
 # TOTP window (6 s), the page wait (`--wait`, 20 s), the submit enable (3 s)
-# and its reaction (5 s) — about 125 s; the budget leaves room above it.
+# and its reaction (5 s) — about 125 s. On a slow Mac each of its AppleScript
+# calls takes up to 30 s before safari.py gives up itself (tp#2775: a `--login`
+# took 205 s, an `--open` 80 s, `--status` makes up to four calls): the limits
+# lie above that, so safari.py ends on its own terms and says why.
 WAIT_S = 20
-CREDENTIAL_TIMEOUT_S = 180.0
-ACTION_TIMEOUT_S = 75.0  # open / click / eval / tabs / close
+CREDENTIAL_TIMEOUT_S = 300.0
+ACTION_TIMEOUT_S = 150.0  # status / open / click / eval / tabs / close
 TERM_GRACE_S = 8.0  # SIGTERM → SIGKILL (safari.py's signal path takes ~6 s)
 
 HOST_RE = re.compile(
@@ -1552,6 +1555,33 @@ def call_timeout(args: list[str]) -> float:
     )
 
 
+# tp#2775: when the current `run_budget` ends (time.monotonic; None = no budget).
+_RUN_ENDS: list[float | None] = [None]
+
+
+@contextlib.contextmanager
+def run_budget(seconds: float) -> Iterator[None]:
+    """Within the block `run_safari_py` starts a call only when its whole
+    limit still fits into `seconds` (`_fits`): a scheduled run on a slow Mac
+    ends in time, and no call is cut short for it."""
+    before = _RUN_ENDS[0]
+    _RUN_ENDS[0] = time.monotonic() + seconds
+    try:
+        yield
+    finally:
+        _RUN_ENDS[0] = before
+
+
+def _fits(args: list[str]) -> bool:
+    """`args` may start under the current `run_budget`. A password needs room
+    for the page reads after it too; closing a tab of ours always runs."""
+    ends = _RUN_ENDS[0]
+    if ends is None or args[:1] in (["--close"], ["--close-tab"]):
+        return True
+    after = 2 * ACTION_TIMEOUT_S if args[:1] == ["--login"] else 0.0
+    return time.monotonic() + call_timeout(args) + after <= ends
+
+
 def _terminate(proc: subprocess.Popen) -> None:
     """SIGTERM safari.py's process group (it clears the clipboard on it),
     then SIGKILL after ``TERM_GRACE_S``."""
@@ -1570,6 +1600,8 @@ def run_safari_py(binary: str) -> Runner:
     in its own process group, bounded by `call_timeout`."""
 
     def call(args: list[str]) -> Reply:
+        if not _fits(args):
+            return Reply(ENV_RC, {}, "timed out: no time left in this run")
         try:
             proc = subprocess.Popen(  # pylint: disable=consider-using-with
                 [binary, *args, "--json"],
@@ -1608,6 +1640,14 @@ def interrupted(reply: Reply) -> bool:
     died of a signal nobody here sent (exit ≥ 128 through a shell, or a
     negative Popen code) — whatever it was doing MAY have been done."""
     return reply.killed or reply.rc >= 128 or reply.rc < 0
+
+
+def too_slow(reply: Reply) -> bool:
+    """tp#2775: safari.py ran into a time limit — ours (killed, or not
+    started any more) or its own per AppleScript call ("osascript timed
+    out", Apple Events' -1712). Says nothing about Safari or the login."""
+    msg = reply.error.lower()
+    return reply.rc != 0 and (reply.killed or "timed out" in msg or "(-1712)" in msg)
 
 
 # safari.py -L / -O asks the login broker first; its JSON names the broker's
@@ -1664,6 +1704,8 @@ def error_code(reply: Reply) -> str:  # pylint: disable=too-many-return-statemen
         return BROKER_STOPS[broker]
     if msg.startswith("broker_unavailable"):
         return "broker_unavailable"
+    if too_slow(reply):
+        return "safari_timeout"
     if reply.rc == ENV_RC:
         if "lock / login screen" in msg or "unlock" in msg:
             return "vault_locked"
@@ -1731,6 +1773,37 @@ def features(call: Runner) -> frozenset[str]:
     if isinstance(feats, list) and all(isinstance(f, str) for f in feats):
         return frozenset(feats)
     return frozenset()
+
+
+def feature_stop(call: Runner, need: frozenset[str]) -> tuple[str, frozenset[str]]:
+    """('', none) when safari.py has the features `need`; else the stop code
+    and what is missing: `safari_timeout` when it did not answer in time
+    (tp#2775), `safari_py_outdated` when its answer lacks them."""
+    replies: list[Reply] = []
+
+    def asked(args: list[str]) -> Reply:
+        replies.append(call(args))
+        return replies[-1]
+
+    missing = need - features(asked)
+    if not missing:
+        return "", missing
+    if any(too_slow(r) for r in replies):
+        return "safari_timeout", missing
+    return "safari_py_outdated", missing
+
+
+def status_stop(call: Runner) -> str:
+    """'' when Safari runs and takes JavaScript (`--status`); else
+    `safari_unavailable`, or `safari_timeout` when the Mac was too slow to
+    tell twice in a row (tp#2775: read-only, so one retry is safe)."""
+    for _ in range(2):
+        status = call(["--status"])
+        if status.rc == 0 and status.data.get("javascript") is True:
+            return ""
+        if not too_slow(status):
+            return "safari_unavailable"
+    return "safari_timeout"
 
 
 def available_features() -> frozenset[str]:
@@ -2583,6 +2656,8 @@ class Machine:  # pylint: disable=too-many-instance-attributes
     # before); `sms` exists once it was armed, right before the login step.
     phone: PhoneSms | None = None
     sms: SmsTurn | None = None
+    # tp#2775: the last page read or fill ran into a time limit (`too_slow`)
+    slow: bool = False
 
     # -- safari.py calls ---------------------------------------------------
 
@@ -2609,8 +2684,12 @@ class Machine:  # pylint: disable=too-many-instance-attributes
 
     def _stuck(self, why: str, host: str) -> Outcome:
         """End `recipe_stuck`, naming why (STUCK_REASONS) and the tab host;
-        tp#1644: on a known host also the page's shape (labels, no values)."""
+        tp#1644: on a known host also the page's shape (labels, no values).
+        tp#2775: `safari_timeout` when the last page read was too slow — the
+        page was not seen, so it is not the recipe that failed."""
         self.out.stuck, self.out.stuck_host = why, host
+        if self.slow:
+            return self._end(2, "safari_timeout")
         if host:
             self.out.page = self.read_shape(host)
         return self._end(2, "recipe_stuck")
@@ -2662,6 +2741,7 @@ class Machine:  # pylint: disable=too-many-instance-attributes
     def read_page(self, host: str) -> dict[str, Any] | None:
         with private_js(detector_js(self.recipe, self.plan.sentinel)) as path:
             reply = self.call(["--eval", path, *self._on(host)])
+        self.slow = too_slow(reply)
         if reply.rc != 0:
             return None
         return parse_page(
@@ -3102,11 +3182,18 @@ class Machine:  # pylint: disable=too-many-instance-attributes
         """Run `body` in the login tab; True when it answered ``{"ok": true}``."""
         with private_js(body) as path:
             reply = self.call(["--eval", path, *self._on(host)])
+        self.slow = too_slow(reply)
         if reply.rc != 0:
             self._failed(reply, "eval", ["--eval"])  # its caller ends the run
             return False
         res = json_object(reply.data.get("result"))
         return res is not None and res.get("ok") is True
+
+    def _fill_failed(self, code: str) -> Outcome:
+        """End after a failed `_eval_ok`: with `code`, or `safari_timeout`
+        when the call was too slow. Then the code may have been submitted:
+        `email_code` would ask an agent to type it again (tp#2775)."""
+        return self._end(2, "safari_timeout" if self.slow else code)
 
     # The mail-code step: one return per stage (e-mail, trigger, mail, code).
     def _mail_code(  # pylint: disable=too-many-return-statements,too-many-branches
@@ -3134,7 +3221,7 @@ class Machine:  # pylint: disable=too-many-instance-attributes
             if not self._eval_ok(
                 EMAIL_FILL_JS.replace("__PARAMS__", json.dumps(params)), step.host
             ):
-                return self._end(2, "recipe_stuck")
+                return self._fill_failed("recipe_stuck")
         if self.before_trigger is not None:
             stop = self.before_trigger()
             if stop:
@@ -3171,7 +3258,7 @@ class Machine:  # pylint: disable=too-many-instance-attributes
             del body
         if not ok:
             reader.sources = {}
-            return self._end(2, "email_code")
+            return self._fill_failed("email_code")
         # typed and submitted: the mail did its job, out of INBOX with it
         self.submitted = True
         self.submit_deadline = self.clock() + POST_SUBMIT_S
@@ -3196,7 +3283,7 @@ class Machine:  # pylint: disable=too-many-instance-attributes
             del body
         if not ok:
             reader.sources = {}
-            return self._end(2, "email_code")
+            return self._fill_failed("email_code")
         self.submitted = self.link_opened = True
         self.submit_deadline = self.clock() + POST_SUBMIT_S
         self.out.mail_archived = reader.archive(link)

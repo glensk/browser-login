@@ -4802,9 +4802,10 @@ def _safari_fail(
         except (als.StateError, OSError):
             quarantined = False
     record = record_safari_fail if broker_built_route(site) else record_check
+    slow = out.code == "safari_timeout"  # tp#2775: says nothing about the login
     record(
         site,
-        None if out.rc in (BUSY_RC, 3) else False,
+        None if slow or out.rc in (BUSY_RC, 3) else False,
         how,
         {
             "phase": out.phase,
@@ -4815,6 +4816,8 @@ def _safari_fail(
         },
     )
     who = "needs Albert" if out.rc == alsafari.NEEDS_ALBERT_RC else "not logged in"
+    if slow:
+        who = "the Mac is too slow right now"
     why = ""
     if out.stuck:
         where = f" on {out.stuck_host}" if out.stuck_host else ""
@@ -5283,6 +5286,22 @@ def _origin(url: str) -> str:
     return f"https://{urllib.parse.urlsplit(url).hostname}"
 
 
+def _safari_stop(
+    call: alsafari.Runner, need: frozenset[str], *, status: bool = True
+) -> str:
+    """'' when safari.py has the features `need` and (`status`) Safari runs
+    JavaScript; else its stop code, with a line for what the code cannot say.
+    `safari_timeout`: the Mac was too slow to tell (tp#2775)."""
+    stop, missing = alsafari.feature_stop(call, need)
+    if stop == "safari_py_outdated":
+        print(f"   safari.py lacks: {', '.join(sorted(missing))} (mydotfiles specs)")
+    if not stop and status:
+        stop = alsafari.status_stop(call)
+    if stop == "safari_timeout":
+        print("   the Mac is too slow right now: safari.py gave no answer in time")
+    return stop
+
+
 def _safari_py_ready(recipe: alsafari.Recipe) -> tuple[alsafari.Runner | None, str]:
     """(safari.py runner, '') when it offers the recipe's features plus
     `open` and Safari runs JavaScript; else (None, its stop code)."""
@@ -5290,14 +5309,8 @@ def _safari_py_ready(recipe: alsafari.Recipe) -> tuple[alsafari.Runner | None, s
     if binary is None:
         return None, "safari_py_missing"
     call = alsafari.run_safari_py(binary)
-    missing = (alsafari.BASE_FEATURES | recipe.features()) - alsafari.features(call)
-    if missing:
-        print(f"   safari.py lacks: {', '.join(sorted(missing))} (mydotfiles specs)")
-        return None, "safari_py_outdated"
-    status = call(["--status"])
-    if status.rc != 0 or status.data.get("javascript") is not True:
-        return None, "safari_unavailable"
-    return call, ""
+    stop = _safari_stop(call, alsafari.BASE_FEATURES | recipe.features())
+    return (None, stop) if stop else (call, "")
 
 
 def _cookie_rule(site: str) -> bool:
@@ -5502,7 +5515,9 @@ def safari_target_action(  # pylint: disable=too-many-return-statements,too-many
         call, stop = _safari_py_ready(first)  # the chain's first stage too
     if call is None:
         print(f"❌ {site}: {phases.CODE_TEXT.get(stop, stop)} ({stop})")
-        return 3
+        # tp#2775: for the keep-alive a login that a slow Mac did not even
+        # start is a skip, not a failed login (which notifies Albert)
+        return BUSY_RC if keepalive and stop == "safari_timeout" else 3
     with safari_login_lock() as got:
         if not got:
             print(f"⏸  {site}: another Safari login runs — try again later")
@@ -5670,7 +5685,11 @@ def _safari_target_in_safari(
         )
         return 2
     if not out.ok:
-        return _safari_drive_fail(site, out, route="safari-target")
+        rc = _safari_drive_fail(site, out, route="safari-target")
+        # tp#2775: the keep-alive's login on a too slow Mac, no password sent:
+        # a skip like any "try again later", not a failed login
+        untyped = out.code == "safari_timeout" and not out.credential
+        return BUSY_RC if untyped and not open_page else rc
     if out.steps:
         print(f"✅ {site}: Albert's Safari is logged in (an agent's login)")
         if before and not _wait_flush(site, before):
@@ -5703,8 +5722,9 @@ def keepalive_action() -> int:
     sums up every site's `_kal_note`."""
     KEEPALIVE_RUN.clear()
     rc = 0
-    for site in kal.KEEPALIVE_SITES:
-        rc = max(rc, keepalive_site(site))
+    with alsafari.run_budget(kal.RUN_BUDGET_S):
+        for site in kal.KEEPALIVE_SITES:
+            rc = max(rc, keepalive_site(site))
     job_outcome.report(*keepalive_outcome(KEEPALIVE_RUN))
     return rc
 
@@ -5715,6 +5735,7 @@ KEEPALIVE_RUN: dict[str, tuple[str, str]] = {}
 # The short words of a keep-alive skip's stop code in the outcome report.
 KEEPALIVE_SKIP_TEXT = {
     "safari_unavailable": "Safari not running",
+    "safari_timeout": "Mac too slow for Safari",
     "safari_py_missing": "safari.py missing",
     "safari_py_outdated": "safari.py outdated",
     "console_locked": "screen locked",
@@ -5769,9 +5790,9 @@ def _keepalive_ready(site: str) -> tuple[alsafari.Recipe, alsafari.Runner] | Non
         _kal_note(site, "skipped", gate)
         return None
     call, stop = _safari_py_ready(recipe)
-    if call is not None and not kal.PROBE_FEATURES <= alsafari.features(call):
-        call, stop = None, "safari_py_outdated"
-    if call is None:
+    if call is not None:
+        stop, _missing = alsafari.feature_stop(call, kal.PROBE_FEATURES)
+    if call is None or stop:
         print(f"⏸  {site}: keep-alive skipped — {phases.CODE_TEXT.get(stop, stop)}")
         _kal_note(site, "skipped", stop)
         return None
@@ -5894,7 +5915,8 @@ def _keepalive_notify(site: str, text: str) -> str:
 def _keepalive_stopped(site: str, rc: int, code: str, what: str) -> int:
     """The line (and the one notification: exit 4, or any failed
     re-login) of a keep-alive proof / login that did not end logged in; the
-    job's exit code. A busy skip (exit 75) of the login is no failure."""
+    job's exit code. A busy skip (exit 75) of the login is no failure, nor
+    is a proof the Mac was too slow for (tp#2775)."""
     if rc == alsafari.NEEDS_ALBERT_RC:
         said = _keepalive_notify(
             site,
@@ -5906,7 +5928,8 @@ def _keepalive_stopped(site: str, rc: int, code: str, what: str) -> int:
         )
         _kal_note(site, "skipped", f"{what} needs Albert ({code})")
         return 0
-    if rc == BUSY_RC or (rc == alsafari.ENV_RC and what != "login"):
+    unread = rc == alsafari.ENV_RC or code == "safari_timeout"
+    if rc == BUSY_RC or (unread and what != "login"):
         print(f"⏸  {site}: keep-alive {what} skipped ({code}, exit {rc})")
         _kal_note(site, "skipped", KEEPALIVE_SKIP_TEXT.get(code, f"{what} {code}"))
         return 0
@@ -5983,7 +6006,8 @@ def _keepalive_decide(  # pylint: disable=too-many-return-statements
     if stop:
         print(f"⏸  {site}: not proven logged in ({seen.why}); no login — {stop}")
         _kal_note(site, "skipped", stop)
-        return 0, None if busy else False
+        # tp#2775: a probe the Mac was too slow for says nothing either
+        return 0, None if busy or seen.why == "safari_timeout" else False
     print(f"▶ {site}: not proven logged in ({seen.why}) — the -O proof in Safari")
     out = _keepalive_prove(site, recipe)
     if out.window_left or out.window_open:
@@ -5996,7 +6020,8 @@ def _keepalive_decide(  # pylint: disable=too-many-return-statements
         _keepalive_proof_detail(site, out)
         _keepalive_untyped(site, out, now)
         rc = _keepalive_stopped(site, out.rc, out.code, "-O proof")
-        return rc, None if out.rc == BUSY_RC else False
+        unknown = out.rc == BUSY_RC or out.code == "safari_timeout"
+        return rc, None if unknown else False
     print(f"▶ {site}: safari_logged_out — logging Albert's Safari in (keep-alive)")
     rc = safari_target_action(site, "", keepalive=True)
     if rc == 0:
@@ -6520,14 +6545,9 @@ def _drive_safari(  # pylint: disable=too-many-return-statements
     if binary is None:
         return alsafari.Outcome(3, "safari_py_missing")
     call = alsafari.run_safari_py(binary)
-    missing = recipe.features() - alsafari.features(call)
-    if missing:
-        print(f"   safari.py lacks: {', '.join(sorted(missing))} (mydotfiles specs)")
-        return alsafari.Outcome(3, "safari_py_outdated")
-    if not status_checked:
-        status = call(["--status"])
-        if status.rc != 0 or status.data.get("javascript") is not True:
-            return alsafari.Outcome(3, "safari_unavailable")
+    stop = _safari_stop(call, recipe.features(), status=not status_checked)
+    if stop:
+        return alsafari.Outcome(3, stop)
     try:
         over = alsafari.load_overrides().get(site, {})
     except alsafari.OverrideError as exc:

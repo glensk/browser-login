@@ -291,6 +291,7 @@ def test_a_signal_exit_counts_as_maybe_done(rc: int) -> None:
         ),
         ("vault tab busy (another session) — the lock was held", "busy", 75),
         ("Safari is not running", "safari_unavailable", 3),
+        ("osascript timed out after 30 s", "safari_timeout", 2),
     ],
 )
 def test_vault_and_safari_errors_map_to_fixed_codes(
@@ -547,7 +548,88 @@ def test_budgets_cover_safari_pys_worst_case() -> None:
     worst = 60 + 10 + 2 * (3 + 5) + 6 + s.WAIT_S + 3 + 5
     assert s.call_timeout(["--login", "x"]) > worst
     assert s.call_timeout(["--otp", "x"]) > worst
-    assert s.call_timeout(["--tabs"]) >= s.WAIT_S + 30
+    # tp#2775, a slow Mac: a --login that gave up itself took 205 s, --status
+    # makes up to four AppleScript calls of 30 s each
+    assert s.call_timeout(["--login", "x"]) >= 300
+    assert s.call_timeout(["--otp", "x"]) >= 300
+    assert s.call_timeout(["--status"]) >= 150
+    assert s.call_timeout(["--tabs"]) >= 150
+
+
+SLOW = s.Reply(1, {}, "timeout", killed=True)
+OSA_SLOW = s.Reply(1, {"javascript": False}, "osascript timed out after 30 s")
+STATUS_OK = s.Reply(0, {"javascript": True})
+
+
+@pytest.mark.parametrize(
+    ("replies", "stop", "calls"),
+    [
+        ([STATUS_OK], "", 1),
+        ([SLOW, STATUS_OK], "", 2),
+        ([SLOW, OSA_SLOW], "safari_timeout", 2),
+        ([s.Reply(1, {}, "Safari is not running")], "safari_unavailable", 1),
+        ([SLOW, s.Reply(1, {}, "Safari is not running")], "safari_unavailable", 2),
+    ],
+)
+def test_slow_status_is_retried_once_then_named_safari_timeout(
+    replies: list[s.Reply], stop: str, calls: int
+) -> None:
+    """tp#2775: a `--status` cut off on a loaded Mac read "Safari is not
+    running". A healthy answer costs one call, as before."""
+    asked: list[list[str]] = []
+
+    def call(args: list[str]) -> s.Reply:
+        asked.append(args)
+        return replies[len(asked) - 1]
+
+    assert s.status_stop(call) == stop
+    assert asked == [["--status"]] * calls
+
+
+def test_a_page_never_read_in_time_is_slow_not_a_stuck_recipe() -> None:
+    """tp#2775: page reads that all time out ended `recipe_stuck` ("not
+    logged in"); nothing was typed, and no more reads follow the last one."""
+    fake = FakeSafari(SHOP, TWO_STEP, fail={"--eval": OSA_SLOW})
+    out = _machine(fake).run()
+    assert (out.code, out.rc) == ("safari_timeout", 2) and not out.credential
+    assert [c[0] for c in fake.calls].count("--eval") == s.IDLE_POLLS + 2
+    assert not [c for c in fake.calls if c[0] in ("--login", "--click")]
+
+
+def test_a_run_budget_starts_only_calls_that_still_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """tp#2775: with the longer limits a slow keep-alive could run past its
+    30-min interval. No call is cut short; closing our window always runs."""
+    now = [0.0]
+    started: list[str] = []
+
+    class Done:
+        """A Popen that ends at once."""
+
+        returncode = 0
+
+        def communicate(self, timeout: float) -> tuple[str, str]:
+            assert timeout in (s.ACTION_TIMEOUT_S, s.CREDENTIAL_TIMEOUT_S)
+            return "{}", ""
+
+    def popen(argv: list[str], **_kw: Any) -> Done:
+        started.append(argv[1])
+        return Done()
+
+    monkeypatch.setattr(s.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(s.subprocess, "Popen", popen)
+    call = s.run_safari_py("/bin/safari.py")
+    with s.run_budget(1000):
+        now[0] = 1000 - s.CREDENTIAL_TIMEOUT_S - 1
+        late = call(["--login", "Item"])  # no room left to read the page after
+        assert s.too_slow(late) and not s.interrupted(late)
+        assert call(["--tabs"]).rc == 0
+        now[0] = 999
+        assert s.too_slow(call(["--tabs"]))
+        assert call(["--close"]).rc == 0
+    assert call(["--login", "Item"]).rc == 0  # no budget: as before
+    assert started == ["--tabs", "--close", "--login"]
 
 
 # --- the interactive gate ------------------------------------------------------
@@ -847,10 +929,10 @@ def test_mail_code_order_email_trigger_wait_fill_submit() -> None:
 
 
 def _mail_run(
-    box: FakeMailbox, folder: str = "INBOX", code_ok: bool = True
+    box: FakeMailbox, folder: str = "INBOX", fill: s.Reply | None = None
 ) -> s.Outcome:
     """One mail-code run whose code mail lands in `folder`; the code fill
-    answers ok (submitted) or not."""
+    answers ok (submitted) or `fill`."""
     code = _code()
     script = [
         ("https://www.example.org/login", _page(user=True, steps=[[True, False]])),
@@ -858,14 +940,14 @@ def _mail_run(
         ("https://www.example.org/", _page(sentinel=True)),
     ]
     fake = MailSafari(NOTION_LIKE, script, code)
-    if not code_ok:
+    if fill is not None:
         real = fake.__call__
 
         def call(args: list[str]) -> s.Reply:
             if args[0] == "--eval" and "agent-login:code" in Path(args[1]).read_text(
                 encoding="utf-8"
             ):
-                return s.Reply(0, {"result": json.dumps({"ok": False})})
+                return fill
             return real(args)
 
         runner: Any = call
@@ -893,10 +975,18 @@ def test_a_code_mail_already_out_of_inbox_is_left_alone() -> None:
     assert out.ok and out.mail_archived == "skipped" and not box.moves
 
 
-def test_no_archive_when_the_code_was_not_submitted() -> None:
+@pytest.mark.parametrize(
+    ("fill", "code"),
+    [
+        (s.Reply(0, {"result": json.dumps({"ok": False})}), "email_code"),
+        # tp#2775: maybe submitted — `email_code` asks an agent to type it again
+        (SLOW, "safari_timeout"),
+    ],
+)
+def test_no_archive_when_the_code_was_not_submitted(fill: s.Reply, code: str) -> None:
     box = FakeMailbox()
-    out = _mail_run(box, code_ok=False)
-    assert not out.ok and out.code == "email_code"
+    out = _mail_run(box, fill=fill)
+    assert not out.ok and out.code == code and out.credential
     assert not box.moves and out.mail_archived == ""
 
 

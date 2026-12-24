@@ -69,6 +69,10 @@ NOTIFY_COOLDOWN_S = 6 * 3600.0
 # proved no session (neither the probe nor the -O proof nor a login).
 UNPROVEN_NOTIFY_AFTER = 3
 STATE_FILE = "safari-keepalive.json"
+# tp#2775: no safari.py call starts that could end later than this into the
+# run (`alsafari.run_budget`): on a slow Mac the run, with its last window
+# closes, still ends before the next 30-min launchd start. Usual: ~1 min.
+RUN_BUDGET_S = 1300.0
 # safari.py --background --wait (seconds): the page load on the site's origin.
 PROBE_WAIT_S = 20
 # The probe's own safari.py features (on top of the base set).
@@ -151,7 +155,7 @@ def classify(  # pylint: disable=too-many-return-statements
     left = _tab_left(data)
     kept = data.get("focus_kept")
     focus = kept if isinstance(kept, bool) else None
-    if reply.killed or alsafari.interrupted(reply):
+    if alsafari.interrupted(reply) or alsafari.too_slow(reply):
         return Probe("error", "safari_timeout", left, focus)
     if reply.rc == 0:
         result = alsafari.json_object(data.get("result"))

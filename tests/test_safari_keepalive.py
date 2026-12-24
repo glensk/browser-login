@@ -649,6 +649,43 @@ def test_a_busy_login_is_a_skip_without_a_notification(
     assert not keep["notes"] and not keep["mails"]
 
 
+@pytest.mark.parametrize("where", ["status", "cooldown", "proof", "login"])
+def test_a_too_slow_mac_is_a_skip_that_counts_neither_way(
+    keep: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    where: str,
+) -> None:
+    """tp#2775: a safari.py time limit read as "Safari not running", a failed
+    job or "no session in 3 runs" (a notification to Albert). Nothing typed."""
+    slow = alsafari.Reply(1, {}, "osascript timed out after 30 s")
+    fake = Keep([FORM], slow if where == "cooldown" else REDIRECTED)
+    if where == "cooldown":
+        assert kal.stamp("cscs", "attempt_at", time.time())
+    windows: list[int] = []
+
+    def call(args: list[str]) -> alsafari.Reply:
+        op = args[0]
+        if op == "--status" and where == "status":
+            return slow
+        if op == "--open":
+            windows.append(1)
+        # the proof is window 1, the login window 2
+        if op == "--tabs" and {"proof": 1, "login": 2}.get(where) == len(windows):
+            return slow
+        return fake(args)
+
+    monkeypatch.setattr(alsafari, "run_safari_py", lambda _b: call)
+    keep["safari"] = fake
+    assert al.keepalive_action() == 0
+    assert len(windows) == {"proof": 1, "login": 2}.get(where, 0)
+    assert not fake.ops(*r.FILLS) and not keep["notes"] and not keep["mails"]
+    assert not _unproven() and als.quarantined("cscs") is None
+    out = capsys.readouterr().out
+    assert "needs Albert" not in out and "not running" not in out
+    assert al.KEEPALIVE_RUN["cscs"][0] == "skipped"
+
+
 def test_a_failed_banner_falls_back_to_one_mail(
     keep: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
