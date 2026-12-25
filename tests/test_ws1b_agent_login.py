@@ -1716,6 +1716,125 @@ def test_check_all_rechecks_gated_rows_once_after_one_wait(
     assert legacy["navidrome-root"]["ok"] is True
 
 
+SLOW_PAGE = {"phase": "client-proof", "code": "indeterminate"}
+
+
+@pytest.mark.parametrize(
+    ("res", "looks"),
+    [
+        (SLOW_PAGE, True),
+        ({"phase": "client-proof", "code": "logged_out"}, True),
+        ({"phase": "precheck", "code": "timeout"}, True),
+        ({"phase": "unknown", "code": "timeout"}, False),
+        ({"phase": "precheck", "code": "quarantined"}, False),
+        ({"phase": "recipe", "code": "idp_invalid_credentials"}, False),
+        ({"phase": "recipe", "code": "captcha_required"}, False),
+        ({"phase": "vault", "code": "refused"}, False),
+        ({"phase": "client-proof", "code": "wrong_account"}, False),
+        (
+            {"phase": "client-proof", "code": "logged_out", "server_proof": "invalid"},
+            False,
+        ),
+        (
+            {"phase": "client-proof", "code": "logged_out", "identity": "logged_out"},
+            False,
+        ),
+    ],
+)
+def test_only_a_slow_page_gets_a_second_look(res: dict, looks: bool) -> None:
+    """A refused, quarantined or wrong login must never be looked at again."""
+    assert al.slow_failure(res) is looks
+
+
+def _second_look_env(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict], again: dict[str, int]
+) -> tuple[list[str], list]:
+    """`check_all` whose first pass fails every row on a slow page: the
+    browser.py commands of the second look (`again`: site -> exit code) and
+    the mails. Any login after the first pass is a test failure."""
+    events: list[str] = []
+    mails: list = []
+
+    def probe(site: str, *, quiet: bool = True) -> tuple[int, dict]:
+        events.append(f"{os.environ.get('CLAUDE_BROWSER_INSTANCE') or 'shared'} {site}")
+        return again[site], SLOW_PAGE
+
+    @contextlib.contextmanager
+    def session(inst: str) -> Any:
+        with monkeypatch.context() as patch:
+            patch.setenv("CLAUDE_BROWSER_INSTANCE", inst)
+            yield SimpleNamespace(up=True, unknown=False, problems=[])
+
+    monkeypatch.setattr(al, "wait_for_network", lambda: True)
+    monkeypatch.setattr(al, "ensure_browser_up", lambda: "up")
+    monkeypatch.setattr(al, "_browser", lambda *a, **k: 0)
+    monkeypatch.setattr(al, "overview", lambda **k: {"rows": rows, "broker_ok": True})
+    monkeypatch.setattr(al, "report_psl", lambda: "")
+    monkeypatch.setattr(al, "toolchain_report", list)
+    monkeypatch.setattr(al, "instance_session", session)
+    monkeypatch.setattr(al, "browser_liveness", lambda: "headless")
+    monkeypatch.setattr(al, "check_only_gate", lambda row: None)
+    monkeypatch.setattr(al, "held_how", lambda *a, **k: "")
+    monkeypatch.setattr(
+        al, "ensure_logged_in", lambda site, gate=None: (False, "NOT", SLOW_PAGE)
+    )
+    monkeypatch.setattr(al, "probe", probe)
+    monkeypatch.setattr(al, "run_browser", lambda *a, **k: pytest.fail(f"ran {a}"))
+    monkeypatch.setattr(al, "send_mail", lambda *a: mails.append(a))
+    return events, mails
+
+
+def test_second_look_clears_a_slow_site_without_a_login(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Logged-in sites stayed ❌ for a day because one page load was slow. The
+    look runs in the row's own instance; a site still logged out stays ❌."""
+    rows = [
+        _row("jellyfin", stage="usable", session_refresh=True),
+        _row("komga", stage="usable"),
+        _row("navidrome-root", instance="admin", stage="usable"),
+    ]
+    events, mails = _second_look_env(
+        monkeypatch, rows, {"jellyfin": 0, "komga": 2, "navidrome-root": 0}
+    )
+    assert al.check_all(mail=True) == 0
+    assert events == ["shared jellyfin", "shared komga", "admin navidrome-root"]
+    legacy = als.read(als.LEGACY_FILE)
+    assert {s: legacy[s]["ok"] for s in legacy} == {
+        "jellyfin": True,
+        "komga": False,
+        "navidrome-root": True,
+    }
+    assert als.checks()["navidrome-root"]["instance"] == "admin"
+    out = capsys.readouterr().out
+    assert "✅ jellyfin: logged in at the second look" in out
+    assert "❌ komga: second look: still not logged in" in out
+    assert len(mails) == 1 and "komga" in mails[0][1] and "jellyfin" not in mails[0][1]
+
+
+def test_second_look_stays_inside_its_budget(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Many slow sites must not stretch the daily run without limit: every look
+    here takes as long as it possibly can, none may end after the budget."""
+    rows = [_row(s) for s in ("a", "b", "c")] + [_row("d", instance="admin")]
+    now = [0.0]
+
+    def probe(site: str, *, quiet: bool = True) -> tuple[int, dict]:
+        now[0] += al._look_cost_s()
+        return 2, SLOW_PAGE
+
+    monkeypatch.setattr(al, "probe", probe)
+    monkeypatch.setattr(al, "live_state", lambda: "up")
+    monkeypatch.setattr(al, "RUN_RESULTS", {r["site"]: SLOW_PAGE for r in rows})
+    monkeypatch.setattr(al, "instance_session", lambda i: pytest.fail("started"))
+    al.second_look(rows, [(r["site"], "NOT") for r in rows], clock=lambda: now[0])
+    assert 0 < now[0] <= al.SECOND_LOOK_BUDGET_S
+    out = capsys.readouterr().out
+    assert "no time left for a second look: c" in out
+    assert "no time left for a second look: d" in out
+
+
 @pytest.mark.parametrize(
     ("scheduled", "inst", "code", "fails"),
     [

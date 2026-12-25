@@ -285,9 +285,15 @@ LOGIN_TIMEOUT_S = _env_seconds(
 )
 # `logged-in SITE`: two attaches and one background page at most.
 LOGGED_IN_TIMEOUT_S = 120.0
+# How long a background page may take to answer (`page.goto`): in a daily run on
+# a slow Mac (2026-12-25) logged-in sites needed more than the former 15 s and
+# were called logged out.
+BG_GOTO_TIMEOUT_S = 30.0
+BG_LOAD_TIMEOUT_S = 10.0
 # One background page (`_background_page_run`): raw create 30
-# (OWNED_CREATE_BUDGET_S) + attach (CONNECT_TIMEOUT_S) + goto 15 + load 10 +
-# its check ≈ 10 + raw close 5.
+# (OWNED_CREATE_BUDGET_S) + attach (CONNECT_TIMEOUT_S) + BG_GOTO_TIMEOUT_S +
+# BG_LOAD_TIMEOUT_S + its check ≈ 10 + raw close 5. No slack left: a longer
+# goto needs a longer step, which must stay under LOGGED_IN_TIMEOUT_S.
 BG_PAGE_STEP_S = CONNECT_TIMEOUT_S + 85.0
 # What a fired deadline (and a login's final cleanup) may spend closing the
 # tabs the command owns, all of them together.
@@ -13657,12 +13663,16 @@ def _background_page_run(
                     if url != "about:blank":
                         _deadline_step("bg:goto")
                         resp = page.goto(
-                            url, wait_until="domcontentloaded", timeout=15_000
+                            url,
+                            wait_until="domcontentloaded",
+                            timeout=BG_GOTO_TIMEOUT_S * 1000,
                         )
                         _BG_STATUS[id(page)] = getattr(resp, "status", None)
                         _deadline_step("bg:load")
                         with contextlib.suppress(PlaywrightError):
-                            page.wait_for_load_state("load", timeout=10_000)
+                            page.wait_for_load_state(
+                                "load", timeout=BG_LOAD_TIMEOUT_S * 1000
+                            )
                     _deadline_step("bg:fn")
                     return fn(page)
                 finally:

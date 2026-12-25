@@ -263,7 +263,14 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   deadline exits 124 (tabs closed) / 125 (unconfirmed) via `_hard_exit`.
   Runner calls (`agent_login_jobs.run_browser`/`_browser`) always pass an
   explicit `timeout_s` — `None` only for the two guided calls; the AST test in
-  `tests/test_agent_login.py` enforces it.
+  `tests/test_agent_login.py` enforces it. A page gets `BG_GOTO_TIMEOUT_S`
+  (30 s) to answer; that fills `BG_PAGE_STEP_S` exactly.
+- **Second look (`agent-login.py -c`)**: at the end of the run every ❌ whose
+  reason was only a slow page (`slow_failure`: page not loaded, or no login mark
+  in time) is opened once more with the free check (`probe`), never a login,
+  refresh or renewal. Logged in = ✅ "logged in at the second look"; refused,
+  quarantined, captcha, wrong-account and phase-`unknown` rows get none. At most
+  `SECOND_LOOK_BUDGET_S` (600 s); the daily run has no total limit of its own.
 - **Login phases and limiter safety (WS1a, `plans-done/PLAN_ws1a-diagnostics_DONE.md`)**: every
   broker/client exit records a phase from `broker/phases.py` (never free page
   text into `agents.md`). The broker limiter is admitted only inside

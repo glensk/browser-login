@@ -256,6 +256,8 @@ RUN_ID = f"{os.getpid()}-{int(time.time())}"
 # tp#3431 B8: every site verdict this run recorded (`record_check`), the last
 # one per site — `-c`'s outcome report counts them.
 RUN_VERDICTS: dict[str, bool | None] = {}
+# The phase record behind each of them: `second_look` reads why a site failed.
+RUN_RESULTS: dict[str, dict] = {}
 
 
 @dataclass(frozen=True)
@@ -1747,6 +1749,7 @@ def record_check(
     browser.py recorded it."""
     r = result or {}
     RUN_VERDICTS[site] = ok
+    RUN_RESULTS[site] = r
     state = "ok" if ok else ("unknown" if ok is None else "failed")
     proof_v = r.get("proof_v")
     inst = r.get("instance")
@@ -3529,7 +3532,9 @@ def check_all(*, mail: bool = False) -> int:  # pylint: disable=too-many-branche
     scheduled login is allowed (`schedule_gate`) — ONE `browser.py login -s`.
     One line per site; with `mail`, ONE mail when any stays logged out. The
     exit code is `check_exit`'s. Waits for the network first; still offline
-    after 5 min = every row `unknown`, no mail."""
+    after 5 min = every row `unknown`, no mail. A site that failed because its
+    page was slow gets one more look at the end (`second_look`)."""
+    RUN_RESULTS.clear()
     if not wait_for_network():
         print(f"⏸  no network ({NETWORK_HOST} does not resolve) — skipped, no mail")
         _record_unchecked(overview(), "offline", "no network — not checked")
@@ -3573,6 +3578,7 @@ def check_all(*, mail: bool = False) -> int:  # pylint: disable=too-many-branche
     for inst in identity.ROLE_INSTANCES:
         _check_role_instance(inst, by_instance.pop(inst, []), failed, gated)
     recheck_gated(gated, failed)
+    second_look(data["rows"], failed)
     if failed and mail:
         send_mail(*failure_mail(failed))
     job_outcome.report(*check_outcome(failed, RUN_VERDICTS))
@@ -3746,6 +3752,105 @@ def recheck_gated(
         rows = [row for row, _at in gated if check_instance(row) == inst]
         if rows:
             _check_role_instance(inst, rows, failed)
+
+
+# `second_look`: what it may add to the daily run (which has no total limit of
+# its own). No look starts that could end later, its kill and clean-up included.
+SECOND_LOOK_BUDGET_S = 600.0
+
+
+def slow_failure(res: dict) -> bool:
+    """Did a ❌ row fail only because a page was too slow — it did not load in
+    time, or the login mark was not there in time? Every other reason is False:
+    a refused, gated, quarantined or captcha login (another phase), a run that
+    may have died inside the broker request (phase ``unknown``), another
+    account, and a site whose own API said "logged out"."""
+    phase, code = res.get("phase"), res.get("code")
+    if code == "timeout":
+        return phase in ("precheck", "client-proof")
+    if phase != "client-proof" or code not in ("indeterminate", "logged_out"):
+        return False
+    return (
+        "invalid" not in (res.get("server"), res.get("server_proof"))
+        and res.get("identity") != "logged_out"
+    )
+
+
+def second_look(
+    rows: list[dict],
+    failed: list[tuple[str, str]],
+    *,
+    clock: Callable[[], float] | None = None,
+) -> None:
+    """End of `-c`: every `slow_failure` row is opened ONCE more with the free
+    check alone (`probe`) — never a login, a token refresh or a renewal. Logged
+    in = the row is recorded ✅ and leaves `failed` (the mail); anything else
+    keeps the first verdict. Assisted rows have their own re-check
+    (`recheck_deferred`). Bounded by `SECOND_LOOK_BUDGET_S`."""
+    clock = clock or time.monotonic
+    bad = {label for label, _how in failed}
+    slow = [
+        row
+        for row in rows
+        if row["site"] in bad
+        and row["status"] in UNPROVEN_STATUSES
+        and slow_failure(RUN_RESULTS.get(row["site"], {}))
+    ]
+    end = clock() + SECOND_LOOK_BUDGET_S
+    _look_again([r for r in slow if not check_instance(r)], failed, end, clock)
+    for inst in identity.ROLE_INSTANCES:
+        mine = [r for r in slow if check_instance(r) == inst]
+        if not mine:
+            continue
+        # starting and stopping the instance is on the same clock
+        last = end - browser_timeout("down")
+        if clock() + browser_timeout("up") + _look_cost_s() > last:
+            _no_time_left(mine)
+            continue
+        with instance_session(inst) as sess:
+            if sess.up:
+                _look_again(mine, failed, last, clock)
+            else:
+                print(f"⏸  {inst} browser: not up — no second look at its sites")
+        for problem in sess.problems:
+            print(f"❌ {problem}")
+            failed.append((f"{inst} browser", problem))
+
+
+def _look_cost_s() -> float:
+    """The longest one look can take: liveness, check, tab clean-up after a kill."""
+    return sum(browser_timeout(c) for c in ("status", "logged-in", "reap-owned"))
+
+
+def _no_time_left(rows: list[dict]) -> None:
+    """Say which rows keep their first verdict for lack of time."""
+    print(f"⏸  no time left for a second look: {', '.join(r['site'] for r in rows)}")
+
+
+def _look_again(
+    rows: list[dict],
+    failed: list[tuple[str, str]],
+    end: float,
+    clock: Callable[[], float],
+) -> None:
+    """`second_look` for rows of the CURRENT browser instance, until `end`."""
+    for i, row in enumerate(rows):
+        site = row["site"]
+        if clock() + _look_cost_s() > end:
+            _no_time_left(rows[i:])
+            return
+        if live_state() != "up":
+            print("⏸  the browser does not answer — no further second look")
+            return
+        rc, check = probe(site)
+        if rc != 0:
+            print(f"❌ {site}: second look: still not logged in (check exit {rc})")
+            continue
+        how = "logged in at the second look (the first one was too slow)"
+        print(f"✅ {site}: {how}")
+        res = {**(check or {}), "phase": "ok", "code": "ok"}
+        record_check(site, True, how, _with_instance(res, row_instance(row)))
+        failed[:] = [(label, why) for label, why in failed if label != site]
 
 
 # Mirror of browser.py's LAUNCHD_START_INSTANCES (tp#3307): the only role

@@ -283,6 +283,22 @@ def test_failed_close_still_listed_is_125_unconfirmed(
     assert "may still be open" in capsys.readouterr().err
 
 
+def test_page_limits_fit_the_step_and_the_check():
+    """The page limit was 15 s and called slow sites logged out; a longer one
+    must not outgrow the step (create, attach, load, check 10, close 5) nor the
+    step the whole `logged-in` run."""
+    assert browser.BG_GOTO_TIMEOUT_S >= 30.0
+    parts = (
+        browser.OWNED_CREATE_BUDGET_S,
+        browser.CONNECT_TIMEOUT_S,
+        browser.BG_GOTO_TIMEOUT_S,
+        browser.BG_LOAD_TIMEOUT_S,
+        10.0,
+        5.0,
+    )
+    assert sum(parts) <= browser.BG_PAGE_STEP_S < browser.LOGGED_IN_TIMEOUT_S
+
+
 def test_bg_step_budget_covers_create_and_close(
     fake, cache, exits, attach, monkeypatch
 ):
