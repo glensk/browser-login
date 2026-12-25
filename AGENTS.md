@@ -121,6 +121,5 @@ framework. A **provider**: other repos depend on it, not the reverse. See `READM
 
 ## Where things live
 
-- Cross-repo overview of who consumes it: `~/obsidian/42-Git/README_AUTOLOGIN.md`.
 - Private/local notes: `CLAUDE.local.md` (gitignored); `CLAUDE.md` is a gitignored
   shim that imports this file.
