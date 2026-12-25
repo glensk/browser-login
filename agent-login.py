@@ -151,7 +151,6 @@ from agent_login_jobs import (  # noqa: E402
     ACCESS_SWEEP_INTERVAL_S,
     ACCESS_SWEEP_LABEL,
     BUSY_RC,
-    CONSOLE_BALANCE_LABEL,
     KILLED_RC,
     LAUNCH_HOUR,
     LAUNCH_LABEL,
@@ -351,7 +350,7 @@ TARGETS = (
         "Claude Console work",
         "https://platform.claude.com",
         ASSISTED_FLOW,
-        "platform.claude.com work org (billing read by console-balance.py)",
+        "platform.claude.com work org",
     ),
     Target(
         "console-private",
@@ -4494,8 +4493,6 @@ MATRIX_META = {
     "smartsheet": ("sdsc/smartsheet-api", "user"),
     "slack": ("slack_api.py (users.admin.*)", "admin"),
     "anthropic": ("anthropic-api.py (Team admin)", "admin"),
-    "console": ("console-balance.py (billing, read-only)", "admin"),
-    "console-private": ("console-balance.py (billing, read-only)", "admin"),
     "openai": ("ChatGPT Business admin", "admin"),
     "m365": ("sdsc/epfl-sharepoint-api (EPFL Teams / SharePoint)", "user"),
     "switch": ("Switch Cloud Portal", "user"),
@@ -6837,8 +6834,8 @@ def build_parser() -> argparse.ArgumentParser:
         f"(`browser.py sweep-access` every {ACCESS_SWEEP_INTERVAL_S} s) and "
         f"{SAFARI_KEEPALIVE_LABEL} (`-k` every {SAFARI_KEEPALIVE_INTERVAL_S // 60} "
         "min) as one transaction (any failure restores the previous set); "
-        f"every job home-manager owns ({CONSOLE_BALANCE_LABEL}; since tp#3152 "
-        "B69 all of them: agent_login_jobs.HM_OWNED, infra/nix-config) is skipped",
+        "every job home-manager owns (all of them today: "
+        "agent_login_jobs.HM_OWNED) is skipped",
     )
     ap.add_argument(
         "-U",

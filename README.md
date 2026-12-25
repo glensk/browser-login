@@ -612,10 +612,9 @@ browser.py reap -o -q               # only dead owners' tabs + orphan markers (w
   `LowPriorityIO`): it drops any Cloudflare Access team cookie from every
   running instance (Security, tp#1468); log
   `~/Library/Logs/com.albert.browser-access-sweep.log` (quiet: only drops and
-  failures). `agent-login.py -P` prints all seven jobs as the reference; all
-  seven belong to home-manager (infra/nix-config `modules/home/launchd/`:
-  `com.albert.console-balance` since tp#3152 B71, below, the other six and
-  `com.albert.focus-watch` since B69), so `-I` and `-U` skip every one
+  failures). `agent-login.py -P` prints all six jobs as the reference; all
+  six and `com.albert.focus-watch` belong to home-manager (infra/nix-config
+  `modules/home/launchd/`), so `-I` and `-U` skip every one
   (`agent_login_jobs.HM_OWNED`); `bin/focus_watch.py -I`/`-U` refuse with
   exit 2 (`-P` still prints its reference plist).
 - **Agents that need a tab for long** (a dashboard they come back to) pin it:
@@ -728,7 +727,7 @@ manual sign-in — actually happens.
 | `anthropic` (`claude`) | **Magic-link, fully automatic** when `ANTHROPIC_LOGIN_EMAIL` is set and `himalaya` reads that mailbox: triggers the email, extracts the `claude.ai/magic-link#<token>` URL, opens it — only if it passes the three login-CSRF guards below. Otherwise **assisted** (you finish the email login once). `login`/`logged-in` use a fresh owned background tab, closed again (tp#845). **claude.ai logged-in check (tp#2717):** outside the `private` instance it reads the Team admin billing page; inside `private` (a personal account has no Team page) it proves the session via `/api/account`, never the billing page. A launchd job may cold-start the `private` instance (tp#3307); a `private` instance that still cannot start (busy, refused) reads ⏸ unknown (could not tell), not logged out; `-c` turns it into ❌ once there has been no proof for 72 h (stale-proof alarm). The guided private login reads the magic link from the account's Gmail mailbox first and sends no second email on fallback. |
 | `cscs`                 | **Keycloak, unattended.** `store-creds cscs` caches username/password/TOTP-seed in the macOS keychain (from 1Password, one last Touch ID); thereafter login runs with no fingerprint. TOTP codes are generated locally with `pyotp` only once the OTP field appears (never before the password submit), waiting for the next 30 s step when the current one has under 5 s left; the 1Password fallback likewise fetches its live code at fill time. A flow Keycloak aborts with `authentication_expired` (stale `session_code` on a login page left open for hours) is retried once from a fresh page with a newly generated code; a wrong password still fails on the first attempt. In the broker recipe, a portal that refuses Keycloak's answer at `/api-auth/keycloak/complete/` (a JSON "Invalid auth state", tp#1977) gets ONE fresh trip to the portal's start page after the submit — Keycloak's new session answers without a form; a form asking for the password again ends the login there, nothing is typed or submitted twice. After login every token candidate (`waldur/auth/token` first) is checked against `/api/users/me/` and only a validated one is cached (0600): a rejected token exits 2 (log in again), a network error or an unexpected answer exits 1 with a one-line reason, never a traceback. Through the login broker (`login cscs` whenever the broker lists `cscs`), the session bundle carries `waldur/auth/token` (+ `token_expires_at`, `method`) for `portal.cscs.ch` localStorage — the broker reads it on `/profile/` in the same step that server-validated it, and a bundle without it is refused (`bundle_export`, nothing injected); the client re-checks the token against the API before touching any cookie, writes it with an init script BEFORE the portal app loads on `/profile/` (never `/`, where boot-redirect.js runs) and reads it back. The logged-in proof (broker and client) is a SERVER proof: from the portal page it asks `/api/users/me/` with the stored token (the app's own scheme) — 200 with an identity is logged in, 401/403 is not, a timeout/5xx is undecided; a token's shape proves nothing (an expired one looks the same). It is strict without a DOM sentinel. `login`/`logged-in` use a fresh owned background tab, closed again (tp#845). |
 | `openai` (`chatgpt`)   | **Assisted.** ChatGPT Business logs in via Google SSO + 2FA, which can't be replayed from a stored secret — you complete the SSO once in the shared window; the session persists. Logged-in sentinel: the 'Invite member' button on `chatgpt.com/admin/members`. `login`/`logged-in` use a fresh owned background tab, closed again (tp#845). |
-| `console` (`platform.claude.com`) | **Magic link, fully automatic** (like `anthropic`). The Claude Console (platform.claude.com) has a login separate from claude.ai's. `login console` with `$CONSOLE_LOGIN_EMAIL` set clicks "Continue with email" (never the Google button, never a password), reads the `platform.claude.com/magic-link#…` mail via himalaya (`$ANTHROPIC_LOGIN_HIMALAYA_ACCOUNT`, folders `$ANTHROPIC_LOGIN_MAIL_FOLDERS`, default `INBOX,Archive`) under claude.ai's three guards (sender allow-list, pre-trigger baseline, the link's own e-mail) and opens it; otherwise exit 4. `./agent-login.py -L console` (work, epfl mailbox, shared browser) / `-L console-private` (gmail mailbox `INBOX`, private instance, CDP 9223) set all of that; `-g` is the hand login. `logged-in console` is tri-state from the Console's own `/api/account` (401/403 = logged out); agent-login checks WHICH account each instance holds. Read by `console-balance.py` (below). |
+| `console` (`platform.claude.com`) | **Magic link, fully automatic** (like `anthropic`). The Claude Console (platform.claude.com) has a login separate from claude.ai's. `login console` with `$CONSOLE_LOGIN_EMAIL` set clicks "Continue with email" (never the Google button, never a password), reads the `platform.claude.com/magic-link#…` mail via himalaya (`$ANTHROPIC_LOGIN_HIMALAYA_ACCOUNT`, folders `$ANTHROPIC_LOGIN_MAIL_FOLDERS`, default `INBOX,Archive`) under claude.ai's three guards (sender allow-list, pre-trigger baseline, the link's own e-mail) and opens it; otherwise exit 4. `./agent-login.py -L console` (work, epfl mailbox, shared browser) / `-L console-private` (gmail mailbox `INBOX`, private instance, CDP 9223) set all of that; `-g` is the hand login. `logged-in console` is tri-state from the Console's own `/api/account` (401/403 = logged out); agent-login checks WHICH account each instance holds. |
 | `slack`                | **Assisted.** app.slack.com logs in via email-code / SSO; you sign in once and the session persists. Logged-in sentinel: a team with an `xoxc-` token in `localConfig_v2`. `browser.py slack-session` then prints `{token,cookie,team_domain}` (xoxc + httpOnly `d` cookie via CDP) so `slack-api` can call `users.admin.setInactive` on the Pro plan — where the API token is scope-blocked. Bearer creds → stdout only, never cached. `login`/`logged-in` use a fresh owned background tab, closed again (tp#845). |
 | `notion` (`notion.so`) | **Agents renew it headlessly (tp#1633).** Notion logs in by e-mail code or SSO, which can't be replayed from a stored secret. `./agent-login.py -L notion` imports Albert's Safari session, else runs `browser.py login notion -M`: the e-mail code login in an owned background tab of the headless shared Chromium — no window, no focus loss, allowed unattended (also while Albert is away or the Mac is locked; never from a LaunchAgent). The code (six digits or letters alone on a line) comes from `notify@updates.notion.com` (also `notify@updates.notion.so` / `notify@mail.notion.so`), DKIM-pass for the sender's domain, via himalaya (`notion.mailbox` / `notion.expected_email` in `~/.config/agent-login/safari-logins.json`); at most one code mail per 15 min; a failure after the code was submitted quarantines notion. Only when `-M` stops before sending anything does `-L` fall back to the attended Safari login. Without `-M`, `login notion` stays assisted (`./agent-login.py -g notion`, exit 4 when not guided). **Albert's own Safari (tp#1643):** `./agent-login.py -L notion -s [URL]` logs Albert's Safari in (attended) and opens the page — the workspace home, or URL (an `https://app.notion.com` page); Safari already logged in (proven by `browser.py import-safari notion -P`) → no code mail, it only opens the page; else the e-mail code login in a new Safari window under the same 15-min cooldown and quarantine; then imports into the shared Chromium when that one is logged out; a `recipe_stuck` stop names its reason and tab host (e.g. `code_field on app.notion.com`). Safari and the shared Chromium share one Notion session after an import: a Notion logout in Safari (`notion.so/logout` or the in-app Log out) revokes it server-side and logs the shared Chromium out too, unless Chromium has since logged in on its own (headless e-mail code). Albert says "log me into notion" / "open this page in my Safari" → this command. Proof: server (`loadUserContent`) + sentinel, the workspace sidebar (`.notion-sidebar` / `.notion-sidebar-switcher`) on `app.notion.com` outside `/login` — notion.so and its `/login` both redirect to that host, so the URL alone proves nothing; `logged-in notion -R` records `proof: server+sentinel`. `logged-in notion` probes a background tab it closes again. `logout notion` deletes only `token_v2` / `notion_user_id` in the shared jar (Safari untouched). Aliases: `app.notion.com`, `notion.com`. `login`/`logged-in` use a fresh owned background tab, closed again (tp#845). |
 | `m365` (`teams`)       | **Silent Entra ID SSO, assisted fallback (tp#2144).** EPFL Microsoft 365 / Teams (`teams.cloud.microsoft`). EPFL signs in through Entra ID (`login.microsoftonline.com`); with "Stay signed in" its persistent SSO cookie `ESTSAUTHPERSISTENT` signs Teams in silently, so `logged-in m365` (which loads Teams, up to 45 s) also keeps the session rolling. Logged-in sentinel: the account avatar `[data-tid="me-control-avatar-trigger"]` on `teams.cloud.microsoft`; logged out = a settled Entra sign-in page (e-mail / password field or account picker); anything else cannot tell. A cold session is assisted (`./agent-login.py -g m365`: your EPFL password, tick "Stay signed in", approve the MFA; exit 4 outside a guided login) or renewed from your Safari: `browser.py import-safari m365` copies only Safari's `microsoftonline.com` cookies (never Teams' or SharePoint's own) after proving the account in a throwaway context — the MSAL cache's account key `<user id>.<tenant id>` against `m365.expected_user_id` / `expected_tenant_id` in `~/.config/agent-login/safari-logins.json` (key names only, never a token). Nothing types a password: the EPFL password is not in the vault. Consumer: `sdsc/epfl-sharepoint-api`. Aliases: `teams`, `microsoft`, `epfl-m365`, `sharepoint`, `teams.cloud.microsoft`, `office365`. `login`/`logged-in` use a fresh owned background tab, closed again (tp#845). |
@@ -1676,77 +1675,6 @@ browser.py close -n https://app.smartsheet.com/login https://app.smartsheet.com/
 browser.py close https://app.smartsheet.com/login https://app.smartsheet.com/folders/personal      # close them
 ```
 
-## Claude Console balance (`console-balance.py`, tp#1421)
-
-`console-balance.py` reads, per Console account, what the billing and spend-limit
-pages show — every promotional-credit row (remaining, granted, expiry, grant date),
-the purchased credit balance and the org's monthly spend limit (spent, limit,
-reset) — in ONE fresh tab of its own on
-`platform.claude.com/settings/spend-limits` (GET requests from the page only; it
-never clicks buy, adjust, auto-reload or notification controls). Work runs in the
-shared Chromium; private in the private instance, started headless for the run and
-stopped again. Each account's result is written atomically (0600) to
-`~/.local/state/console-balance/<work|private>.json` (`-o` / `CONSOLE_BALANCE_DIR`),
-the schema ccc reads as `balance_json:<path>`. A failed run keeps the last good
-figures and their `measured_at` and sets a typed `status` (`logged_out`,
-`wrong_account`, `browser_down`, `busy`, `timeout`, `page_error`; a browser that
-does not answer CDP, or an `eval-fresh` exit 76, reads `busy`, not `browser_down`,
-and is neither started nor stopped); a logged-out
-account is not retried for 6 h (`-f` retries now), so the 4-hourly run does not
-start the private browser for a dead session.
-
-**Statuses and exit codes (tp#3307).** A reading that could not tell, or that
-needs a renewal, is reported — a `⏸` line, its typed status in the file — and
-does not fail the run: exit 0 for `ok`, `skipped`, `logged_out`, `wrong_account`,
-`busy` and `browser_down`; exit 1 for `page_error`, `timeout` or a file error
-(the `❌` lines). Exit 2 is retired; ccc reads the file's `status`, not the exit
-code. `browser_down` says why: `the shared browser is down` (work; the shared
-browser is never started by this job), or, for private, `not started from launchd
-(tp#1663)` when `browser.py up` exits 75 (from a terminal: `browser.py up refused
-(exit 75)`) — then there is no 60 s wait and nothing is stopped. The private
-instance may be cold-started from the launchd job (`LAUNCHD_START_INSTANCES`,
-tp#3307 B1); it is stopped again only when it answered after this run's `up`, so
-a run never stops a browser it did not start. A `page_error` names the last
-stderr line `eval-fresh` gave: clipped to ccc's 34-character card line in the
-file, whole in the log line.
-
-**Logging in.** A `logged_out` or `wrong_account` reading carries the hint
-`agent: -L console` (work) or `agent: -L console-private` (private) as its `error`
-(ccc's card line); the expected account is named in the run's log line
-(`wrong_account — … (expected <account>)`). An agent renews the session by magic link;
-`-g` is the hand fallback:
-
-```commands
-./agent-login.py -L console           # agent: work (shared Chromium)
-./agent-login.py -L console-private   # agent: private instance
-./agent-login.py -g <site>            # by hand: guided login, same <site>
-bin/browser.py logged-in console      # check the session
-./console-balance.py -a work -f       # read now, skipping the 6 h back-off (or -a private -f)
-```
-
-Same run, a second fresh tab on `claude.ai/new` reads the one-time **Claude Code
-cloud-session credit** (tp#1429; GET only): `/v1/code/promo/cloud_credit` (state,
-expiry) and, per chat organisation, `/api/organizations/<uuid>/usage`, whose meter
-that ends at the credit's expiry minute (never found by its obfuscated key) gives
-`limit_dollars` / `used_dollars`. The file gains an optional field
-`"cloud_credit": {"remaining_usd", "granted_usd", "expires_at", "measured_at"}` —
-`null` when the account has none (work today); older readers ignore it. A failed
-claude.ai read (logged out, another account, no meter) never fails the Console
-reading: the last good `cloud_credit` stays with its old `measured_at` and
-`"cloud_error"` says why.
-
-```commands
-./console-balance.py                  # both accounts, write the files
-./console-balance.py -a work -n -j    # work only, print the JSON, write nothing
-./console-balance.py -a private -f    # retry a logged-out account now
-```
-
-Schedule: LaunchAgent `com.albert.console-balance` runs `console-balance.py -q` every 4
-hours and at load; log `~/Library/Logs/com.albert.console-balance.log`. home-manager
-installs it (tp#3152 B71: infra/nix-config `modules/home/launchd/singleton.nix`, primary
-Mac only, through `singleton-guard`); `agent-login.py -I`/`-U` skip it
-(`agent_login_jobs.HM_OWNED`), `-P` still prints it as the reference.
-
 ## How other tools consume it
 
 Consumers never re-implement auth — they shell out and react to the exit code:
@@ -1959,7 +1887,7 @@ Examples:
 ./agent-login.py -c -m        # the same + mail Albert (manual; the daily job does not mail)
 ./agent-login.py -t https://auth.cscs.ch   # SITE may also be a name or login address
 ./agent-login.py -g anibis    # guided login: confirm, then log in via the remote view
-./agent-login.py -g anthropic # your login (email code) in the shown shared Chromium
+./agent-login.py -g anthropic # your login via the login link claude.ai mails you
 ./agent-login.py -g galaxus-de # your login, straight in the shown window (bot check)
 ./agent-login.py -g notion -F # the same, even with unregistered CDP clients attached
 ./agent-login.py -P           # print every LaunchAgent plist (-I installs, -U removes)
@@ -1977,11 +1905,13 @@ Examples:
                                 # workspace home (-s URL: that page)
 ./agent-login.py -L galaxus-de -n  # what -L would do (no import, no Safari login)
 ./agent-login.py -R           # refresh-only pass (NPM tokens; LaunchAgent every 6 h)
+./agent-login.py -k           # Safari keep-alive (LaunchAgent every 30 min): cscs —
+                              # a login only on a proven logged-out, Albert active
 ./agent-login.py -l           # items agents can fill into Albert's Safari (safari.py -L)
 ./agent-login.py -H runai-test3  # its identity proofs that did not say match (all: -H)
 ```
 
-Sites on Albert's session (Safari sites, galaxus-de, Notion, Slack, OpenAI, claude.ai) are renewed by AGENTS with -L (Notion headlessly, also while Albert is away) — never a to-do for Albert, except a CAPTCHA, an SMS code the run asks for or a push / security-key approval (exit 4, named) and the Touch ID touch of `~/.local/libexec/vault-touchid unlock-safari -a main` / `broker-add.py`, which the agent runs itself when the vault is locked. myfritz, immich, abs-albert and aurral are on demand: never checked daily.
+Sites on Albert's session (Safari sites, galaxus-de, Notion, Slack, OpenAI, claude.ai) are renewed by AGENTS with -L (Notion headlessly, also while Albert is away) — never a to-do for Albert, except a CAPTCHA, an SMS code the run asks for or a push / security-key approval (exit 4, named) and the Touch ID touch of `~/.local/libexec/vault-touchid unlock-safari -a main` / `broker-add.py`, which the agent runs itself when the vault is locked. Sites no script uses (ON_DEMAND_SITES: myfritz, github, tutti, …) are on demand: never checked daily.
 
 Where a login broke: every check records its PHASE (precheck, limiter, vault, recipe, submit, profile-proof, broker-proof, bundle-export, cookie-inject, storage-inject, client-proof, consumer-followup, safari-source, unknown) and a code, a redacted detail and the broker's screenshot; the overview shows them. A ✅ is a fresh (≤ 36 h), proven check; older reads ❓. The daily check (-c) never logs in a site that is pending, quarantined, locked, in cooldown, without a sentinel, changed since its promotion or flagged by the onboarding review, and never retries after the password may have been sent. Adding a site: README "Adding a site to the broker".
 
@@ -2000,24 +1930,25 @@ Fill-only items (`agent_fill_only = true`, tp#1082): the broker never logs in wi
 | `-m`, `-M`, `--mail` | with -c: mail `albert.glensk@gmail.com` (gog) when a site stays logged out |
 | `-r`, `--refresh` | ask the broker now (re-reads Bitwarden, ~40 s) instead of the snapshot |
 | `-S`, `--snapshot` | recover a stale guided login whose watchdog died (one line), refresh the site-list and secret-run snapshots and the agents file (which also lists the secrets agents can inject), print nothing else (LaunchAgent, every 30 min) |
-| `-k`, `--keep-alive` | Safari keep-alive (LaunchAgent com.albert.agent-login-safari-keepalive, every 30 min): for each keep-alive site (cscs) prove Albert's Safari session in a background tab (closed again, no focus change); only when that did not see it (not seen or could not tell), Albert is active, the site is not quarantined, no guided login runs and its 6-h attempt cooldown (1 h after a -O proof that typed nothing; 2 min slack) is over: the -O proof, and only on safari_logged_out the -L SITE -s login (no page opened). Exit 4, a failed re-login or 3 runs in a row without a proven session → one notification per site per 6 h (macOS banner; gog mail when it fails) |
 | `-K`, `--keychain` | rescan the login keychain (~15 s) and list every item (names only) with whether agents can read it |
 | `-A`, `--agents` | print the summary agent sessions get at start (the agents file) |
-| `-I`, `--install-daily` | install + load the LaunchAgents com.albert.agent-login-check (`-c` daily 09:15), com.albert.agent-login-snapshot (`-S` every 30 min), com.albert.agent-login-refresh (`-R` every 6 h), com.albert.browser-tab-reaper (`browser.py reap` every 2 h), com.albert.agent-login-safari-keepalive (`-k` every 30 min) and com.albert.browser-access-sweep (`browser.py sweep-access` every 60 s) as one transaction (any failure restores the previous set); every job home-manager owns (com.albert.console-balance; since tp#3152 B69 all of them: agent_login_jobs.HM_OWNED, infra/nix-config) is skipped; each job runs under mac-regular-running-tasks' `log-ts.py --` (started by the venv python3), which keeps per-run CPU in `~/.local/state/job-cpu/<label>.json` (tp#1963); without that file nothing is installed (exit 1) |
+| `-I`, `--install-daily` | install + load the LaunchAgents com.albert.agent-login-check (`-c` daily 09:15), com.albert.agent-login-snapshot (`-S` every 30 min), com.albert.agent-login-refresh (`-R` every 6 h), com.albert.browser-tab-reaper (`browser.py reap` every 2 h), com.albert.browser-access-sweep (`browser.py sweep-access` every 60 s) and com.albert.agent-login-safari-keepalive (`-k` every 30 min) as one transaction (any failure restores the previous set); every job home-manager owns (all of them today: agent_login_jobs.HM_OWNED) is skipped |
 | `-U`, `--uninstall-daily` | unload + remove the LaunchAgents of -I home-manager does not own (0 today) |
-| `-P`, `--print-plist` | print all 7 LaunchAgent plists of -I, home-manager's console-balance included (writes nothing) |
+| `-P`, `--print-plist` | print all 6 LaunchAgent plists of -I (writes nothing) |
 | `-j`, `--json` | print the overview (with -x: the matrix) as JSON |
+| `-w`, `--wide` | the overview's full status text on a terminal too (by default each line is cut to the terminal width; pipes always get it in full) |
 | `-x`, `--matrix` | the acceptance matrix: one row per login (consumer, privilege, sentinel, scope, attempt group, refresh, stage, limit, last phase) |
 | `-p`, `--promote` `SITE` | the ONE promotion transaction (pending -> usable for scheduled logins): a fresh listing, the onboarding review, then a fresh strict ok of this configuration on record, or ONE budgeted `browser.py login` (no retry); audited |
 | `-V`, `--validate`, `--validate-selectors` | the onboarding review (no login, no vault write): selectors the broker refuses, then every listed item's findings (refused / unusable / risk / hint); with -i: a PLANNED change; with -r: ask the broker now and refresh the site-list snapshot first (~40 s) instead of reading it; exit 1 when anything blocks |
-| `-i`, `--item` `MANIFEST` | with -V: review a planned item / batch (JSON: {name, fields, replaces?, username_form?, reveals?} or {items: [...], removes: [...]}; '-' = stdin; never a password) against the listing, displacement included |
+| `-i`, `--item` `MANIFEST` | with -V: review a planned item / batch (JSON: {name, fields, replaces?, username_form?, reveals?} or {items: `[...]`, removes: `[...]`}; '-' = stdin; never a password) against the listing, displacement included |
 | `-E`, `--rearm` `SITE` | give SITE its one promotion login back (after reviewing why it failed) — the main session's decision, audited |
 | `-D`, `--remove` `SITE` | remove a broker site, run twice: while it is listed -> demote + browser.py logout; after its vault item is gone -> drop every trace (broker `forget`, state files, cache files); audited |
 | `-Q`, `--release` `SITE` | release SITE's quarantine (after a failed login that may have submitted the password) — the main session's decision, audited |
-| `-L`, `--safari-login` `SITE` | an AGENT's login through Albert's Safari (WS1b): free check, else import Safari's own session (works without new safari.py features), else log Safari in (safari.py, a new window; the login broker's credentials, else his Vaultwarden tab and clipboard) and import it; claude.ai: the automated magic link; notion: after the import the headless e-mail code (`browser.py login notion -M`, also while Albert is away), the Safari login only as its fallback. One run, no retries; never from a LaunchAgent (the one exemption: `-k`'s keep-alive sites). Exit 4 = needs Albert (CAPTCHA, SMS, push / security key); a locked vault is the agent's: `vault-touchid unlock-safari -a main` (Albert touches once); exit 3 = the Mac is locked or idle (for notion only before its Safari fallback): retry later; safari_timeout = the Mac was too slow, login state unknown: retry later, but never before -Q when the run says quarantined. With -s: the target is Albert's SAFARI, not the shared Chromium (see -s) |
-| `-s`, `--in-safari` `[URL]` | with -L SITE: log Albert's SAFARI in to SITE (attended: the Mac unlocked and in use) and leave it on the site's landing page, or on URL (an https page of the site, else exit 2 bad_url). Safari's session is proven first (builtin: in a throwaway context; in_safari: the login page's sentinel in a new Safari window), never a second account (exit 2 wrong_account) → no login, it only opens the page in a new tab; else the site's recipe logs Safari in (notion: one code mail per 15 min, shared with -L SITE's headless route); imports the session when the recipe says so and the shared Chromium is logged out. Exit 0 = Safari logged in AND the page opened; 2 = no route (no_safari_route, with its ⛔ reason code when the site can never have one); 3 = the Mac is locked or idle; 4 = needs Albert (CAPTCHA, SMS, push / passkey, a Cloudflare Access login). For Albert's 'log me into SITE' / 'open this page in my Safari'. Sites (the route table SAFARI_ROUTES): notion |
+| `-L`, `--safari-login` `SITE` | an AGENT's login through Albert's Safari (WS1b): free check, else import Safari's own session (works without new safari.py features), else log Safari in (safari.py, a new window; the login broker's credentials, else his Vaultwarden tab and clipboard) and import it; claude.ai: the automated magic link; notion: after the import the headless e-mail code (`browser.py login notion -M`, also while Albert is away), the Safari login only as its fallback. One run, no retries; never from a LaunchAgent (the one exemption: -k's keep-alive sites). Exit 4 = needs Albert (CAPTCHA, SMS, push / security key); a locked vault is the agent's: `vault-touchid unlock-safari -a main` (Albert touches once); exit 3 = the Mac is locked or idle (for notion only before its Safari fallback): retry later; safari_timeout = the Mac was too slow, login state unknown: retry later, but never before -Q when the run says quarantined. With -s: the target is Albert's SAFARI, not the shared Chromium (see -s) |
+| `-s`, `--in-safari` `[URL]` | with -L SITE: log Albert's SAFARI in to SITE (attended: the Mac unlocked and in use) and leave it on the site's landing page, or on URL (an https page of the site, else exit 2 bad_url). Safari's session is proven first (builtin: in a throwaway context; in_safari: the login page's sentinel in a new Safari window), never a second account (exit 2 wrong_account) → no login, it only opens the page in a new tab; else the site's recipe logs Safari in (notion: one code mail per 15 min, shared with -L SITE's headless route); imports the session when the recipe says so and the shared Chromium is logged out. Exit 0 = Safari logged in AND the page opened; 2 = no route (no_safari_route, with its ⛔ reason code when the site can never have one); 3 = the Mac is locked or idle; 4 = needs Albert (CAPTCHA, SMS, push / passkey, a Cloudflare Access login). For Albert's 'log me into SITE' / 'open this page in my Safari'. Sites (the route table SAFARI_ROUTES, with a recipe): anibis, aurral, calibre, cscs, galaxus, galaxus-de, jellyfin, kavita-admin, kleinanzeigen, komga, m365, notion, npm-nixos, npm-raspi, openai, portainer-ds218, qbittorrent, ricardo, slack, stirling, syncthing-nixos, tutti, visana, welib, zoho-desk |
 | `-O`, `--prove-only` | with -L SITE -s: prove Albert's Safari session only, never log in — a live session → the page opens (exit 0); a logged-out Safari → exit 2 safari_logged_out (nothing typed, no broker fill, no code mail); exit 4 = needs Albert. Live canaries run -O first |
 | `-l`, `--fillable` | list every item agents can fill into Albert's Safari (fill-only items and login items with agent_safari_fill): site, name, fill origins — names only, never a value (from the broker's site listing; -r asks the broker now; -j: JSON) |
 | `-n`, `--dry-run` | with -L: report what it would do (no import, no Safari login) |
 | `-H`, `--identity-history` `[SITE]` | read-only: the last identity proofs of SITE (no SITE: of every site) that did not say match — when, state, verdict, the recipe's reason word, HTTP status, code, redacted detail (checks.json keeps the last 10 per site; the latest check overwrites its detail); -j: JSON |
+| `-k`, `--keep-alive` | Safari keep-alive (LaunchAgent com.albert.agent-login-safari-keepalive, every 30 min): for each keep-alive site (cscs) prove Albert's Safari session in a background tab (closed again, no focus change); only when that did not see it (not seen or could not tell), Albert is active, the site is not quarantined, no guided login runs and its 6-h attempt cooldown (1 h after a -O proof that typed nothing; 2 min slack) is over: the -O proof, and only on safari_logged_out the -L SITE -s login (no page opened). Exit 4 (push, passkey, CAPTCHA, SMS), a failed re-login or 3 runs in a row without a proven session → one notification per site per 6 h (a macOS banner; a gog mail when it fails). The one exemption from '-L never from a LaunchAgent' |
 | `-R`, `--refresh-pass` | refresh-only pass: renew every refreshable token (NPM) with < 12 h left; never logs in (LaunchAgent com.albert.agent-login-refresh, every 6 h) |

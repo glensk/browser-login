@@ -78,11 +78,6 @@ REFRESH_INTERVAL_S = 6 * 3600
 # unpinned tabs idle past the threshold, orphaned Playwright MCP servers.
 TAB_REAPER_LABEL = "com.albert.browser-tab-reaper"
 TAB_REAPER_INTERVAL_S = 2 * 3600
-# tp#1421: the Claude Console balance reader (`console-balance.py -q`): writes
-# each account's credit balance + spend limit for ccc's `balance_json` source.
-CONSOLE_BALANCE_LABEL = "com.albert.console-balance"
-CONSOLE_BALANCE_INTERVAL_S = 4 * 3600  # tp#1963: was hourly
-CONSOLE_BALANCE_PY = Path(__file__).resolve().parent / "console-balance.py"
 # tp#1468: the Access team-cookie sweep (`browser.py sweep-access -A -q -S`) of
 # every running shared-browser instance: drops a Cloudflare Access team-domain
 # cookie within a minute, whichever client navigated there. `-S`: a busy pass
@@ -105,12 +100,10 @@ FOCUS_WATCH_LABEL = "com.albert.focus-watch"
 # home-manager (infra/nix-config modules/home/launchd/) installs these jobs as its
 # own read-only plists, so -I and -U never write, boot out or remove them (a second
 # writer of the label would undo the other); `agent_plists()` keeps rendering them
-# as the reference (-P). tp#3152 B71: the Console balance (singleton.nix, primary
-# Mac only); tp#3152 B69: every other agent-login job and the focus watcher
+# as the reference (-P). Every agent-login job and the focus watcher
 # (per-machine.nix).
 HM_OWNED: frozenset[str] = frozenset(
     {
-        CONSOLE_BALANCE_LABEL,
         LAUNCH_LABEL,
         REFRESH_LABEL,
         SAFARI_KEEPALIVE_LABEL,
@@ -240,20 +233,6 @@ def tab_reaper_plist() -> str:
     )
 
 
-def console_balance_plist() -> str:
-    """The 4-hourly Claude Console balance LaunchAgent (tp#1421), as text. Pure."""
-    return launchagent_plist(
-        label=CONSOLE_BALANCE_LABEL,
-        args=("-q",),
-        schedule=(
-            "<key>StartInterval</key>\n    "
-            f"<integer>{CONSOLE_BALANCE_INTERVAL_S}</integer>"
-        ),
-        run_at_load=True,
-        script=CONSOLE_BALANCE_PY,
-    )
-
-
 def access_sweep_plist() -> str:
     """The every-minute Access team-cookie sweep LaunchAgent (tp#1468), as
     text, at background priority. Pure."""
@@ -308,11 +287,6 @@ def agent_plists() -> list[tuple[str, str, str]]:
             f"every {TAB_REAPER_INTERVAL_S // 3600} h, browser.py reap -A -q",
         ),
         (
-            CONSOLE_BALANCE_LABEL,
-            console_balance_plist(),
-            f"every {CONSOLE_BALANCE_INTERVAL_S // 3600} h, console-balance.py -q",
-        ),
-        (
             SAFARI_KEEPALIVE_LABEL,
             safari_keepalive_plist(),
             f"every {SAFARI_KEEPALIVE_INTERVAL_S // 60} min, -k: Safari keep-alive "
@@ -362,12 +336,12 @@ def daily_loaded() -> bool:
 
 def install_daily() -> int:
     """Write + (re)load every LaunchAgent of `agent_plists()` (daily check,
-    snapshot, refresh pass, tab reaper, Console balance, Access team-cookie
-    sweep, Safari keep-alive) as ONE transaction: on any failure every label it touched
-    is booted out, the previous plist files are restored and the agents
-    that were loaded before are loaded again — never a partial set. The jobs
-    home-manager owns (`HM_OWNED`) are left alone. Without log-ts.py (`LOG_TS`)
-    nothing is installed."""
+    snapshot, refresh pass, tab reaper, Access team-cookie sweep, Safari
+    keep-alive) as ONE transaction: on any failure every label it touched is
+    booted out, the previous plist files are restored and the agents that were
+    loaded before are loaded again — never a partial set. The jobs home-manager
+    owns (`HM_OWNED`) are left alone. Without log-ts.py (`LOG_TS`) nothing is
+    installed."""
     for label in sorted(HM_OWNED):
         print(f"⏭ skipped {label}: home-manager owns it (infra/nix-config launchd)")
     jobs = managed_plists()
@@ -623,7 +597,7 @@ class BrowserRun:
     # None, nothing ran, so nothing can have been sent (WS3: a trial refund)
     started: bool = True
     # stderr of a finished `capture=True` run ("" otherwise): the reason a
-    # failing command gave, e.g. for console-balance's `page_error` (tp#3307)
+    # failing command gave
     stderr: str = ""
 
 

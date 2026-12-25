@@ -5,8 +5,8 @@ Under mac-regular-running-tasks' ``log-ts.py`` a job's environment carries
 (`job_outcome.report`). Pinned here, every report point with a temp file:
 `agent-login.py` -c / -R / -k / -S, `bin/access_sweep.py -A -q -S` (through
 ``browser.py sweep-access``), ``browser.py reap -A -q`` (the parent is the
-only writer; its children run without the variable and hand back a tally)
-and `console-balance.py -q`. Fakes only: no browser, no Safari, no broker.
+only writer; its children run without the variable and hand back a tally).
+Fakes only: no browser, no Safari, no broker.
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ import job_outcome  # noqa: E402
 
 al = load_script("agent_login_tp3431_test", "agent-login.py")
 browser = load_script("browser_tp3431_test", "bin/browser.py")
-cb = load_script("console_balance_tp3431_test", "console-balance.py")
 sweep_cli = load_script("access_sweep_tp3431_test", "bin/access_sweep.py")
 
 
@@ -621,55 +620,3 @@ def test_detached_reap_after_up_never_sees_the_outcome_file(
     assert browser._reap_after_up(9)
     assert seen and job_outcome.OUTCOME_ENV not in seen[0]
     assert not outcome.exists()
-
-
-# --- console-balance.py -----------------------------------------------------------
-
-
-def _accounts(monkeypatch: pytest.MonkeyPatch, plan: dict[str, tuple]) -> None:
-    def run_account(label: str, *_a: Any, **_k: Any) -> tuple:
-        status, error = plan[label]
-        if status == "file_error":
-            raise OSError(13, "Permission denied")
-        return status, {"status": status, "error": error}, error
-
-    monkeypatch.setattr(cb, "run_account", run_account)
-
-
-def test_console_balance_read_is_acted(
-    outcome: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _accounts(monkeypatch, {"work": ("ok", ""), "private": ("skipped", "")})
-    assert cb.main(["-q", "-o", str(tmp_path)]) == 0
-    assert _line(outcome) == "acted 1 account balance(s) refreshed; private skipped"
-
-
-def test_console_balance_failure_is_error(
-    outcome: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _accounts(
-        monkeypatch,
-        {"work": ("page_error", "no spend-limit block"), "private": ("ok", "")},
-    )
-    assert cb.main(["-q", "-o", str(tmp_path)]) == 1
-    assert _line(outcome) == "error work: page_error — no spend-limit block"
-    _accounts(monkeypatch, {"work": ("ok", ""), "private": ("file_error", "")})
-    assert cb.main(["-q", "-o", str(tmp_path)]) == 1
-    assert _line(outcome) == "error private: file_error — Permission denied"
-
-
-def test_console_balance_logged_out_is_error_and_gates_skipped(
-    outcome: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _accounts(
-        monkeypatch,
-        {"work": ("busy", "guided login"), "private": ("logged_out", "agent: -L x")},
-    )
-    assert cb.main(["-q", "-o", str(tmp_path)]) == 0
-    assert _line(outcome) == "error private: logged_out — agent: -L x"
-    _accounts(
-        monkeypatch, {"work": ("browser_down", "down"), "private": ("skipped", "")}
-    )
-    assert cb.main(["-q", "-o", str(tmp_path)]) == 0
-    assert _line(outcome) == "skipped private skipped; work browser_down"
-    assert cb.main(["-q", "-n", "-o", str(tmp_path / "dry")]) == 0

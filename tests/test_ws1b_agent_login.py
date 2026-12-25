@@ -623,9 +623,9 @@ def test_refresh_pass_is_off_while_the_daily_job_is(
 @pytest.fixture
 def b71_owned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """tp#3152 B69 hands every agent-login job to home-manager, so -I/-U manage
-    none; the transaction machinery is exercised with the pre-B69 set (only the
-    Console balance home-manager's) and a log-ts.py that exists."""
-    monkeypatch.setattr(jobs, "HM_OWNED", frozenset({jobs.CONSOLE_BALANCE_LABEL}))
+    none; the transaction machinery is exercised with the pre-B69 set (only
+    the tab reaper home-manager's) and a log-ts.py that exists."""
+    monkeypatch.setattr(jobs, "HM_OWNED", frozenset({jobs.TAB_REAPER_LABEL}))
     log_ts = tmp_path / "owner" / "log-ts.py"
     log_ts.parent.mkdir()
     log_ts.write_text("")
@@ -804,10 +804,10 @@ def test_uninstall_removes_the_access_sweep(
 def test_install_and_uninstall_leave_the_home_manager_jobs_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """tp#3152 B71: home-manager (nix-config singleton.nix) owns the Console balance
-    job, so -I writes no plist and runs no launchctl for it, and -U leaves its plist;
+    """A job home-manager (nix-config) owns is not this repo's
+    to manage: -I writes no plist and runs no launchctl for it, and -U leaves its plist;
     -P (`agent_plists()`) still renders it as the reference."""
-    assert jobs.CONSOLE_BALANCE_LABEL in jobs.HM_OWNED
+    assert jobs.TAB_REAPER_LABEL in jobs.HM_OWNED
     monkeypatch.setattr(jobs, "_plist_path", lambda label: tmp_path / f"{label}.plist")
     calls: list[tuple[str, ...]] = []
 
@@ -821,12 +821,10 @@ def test_install_and_uninstall_leave_the_home_manager_jobs_alone(
     written = {p.name for p in tmp_path.glob("*.plist")}
     assert written == {f"{label}.plist" for label, _t, _w in jobs.managed_plists()}
     assert (
-        f"skipped {jobs.CONSOLE_BALANCE_LABEL}: home-manager owns it"
+        f"skipped {jobs.TAB_REAPER_LABEL}: home-manager owns it"
         in capsys.readouterr().out
     )
-    assert jobs.CONSOLE_BALANCE_LABEL in {
-        label for label, _t, _w in jobs.agent_plists()
-    }
+    assert jobs.TAB_REAPER_LABEL in {label for label, _t, _w in jobs.agent_plists()}
 
 
 @pytest.mark.usefixtures("b71_owned")

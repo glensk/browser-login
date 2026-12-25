@@ -19,8 +19,7 @@ A job that fans out to children of its own (``browser.py reap -A``) is the
 only writer: its children run without the variable (:func:`child_env`).
 
 PURE, STDLIB-ONLY (the pattern of sdsc-automations ``sdsclib/job_outcome.py``);
-``agent-login.py``, ``console-balance.py``, ``bin/browser.py`` and
-``bin/access_sweep.py`` import it from the repo root.
+``agent-login.py``, ``bin/browser.py`` and ``bin/access_sweep.py`` import it from the repo root.
 """
 
 from __future__ import annotations
