@@ -1,88 +1,52 @@
-# pyvenv_bootstrap v8 — managed copy of mydotfiles/bin/pyvenv_bootstrap.py; edit there, pyvenv.py -S
-"""Run a repo's executable Python scripts under the repo's own ``.venv`` — from any
-cwd, however the script was started, creating the venv on first use.
+# pyvenv_bootstrap v9 — managed copy; edit the canonical, then pyvenv.py -S
+"""Run a repo's Python scripts under the repo's own ``.venv``, from any cwd, creating
+the venv on first use. A byte-identical managed copy: change it only at the source.
 
-This is the ONE bootstrap every dependency root in ``42-Git`` carries as a
-byte-identical managed copy (``pyvenv.py -k`` checks, ``pyvenv.py -S`` syncs).
-It replaced the per-script ``ensure_deps()`` template in 2026-09 (tp#265).
+Usage, inside ``main()`` and AFTER ``parse_args()`` so ``-h`` needs no venv::
 
-Usage — inside ``main()``, AFTER ``parse_args()`` so ``-h`` needs no venv::
+    from pyvenv_bootstrap import ensure_venv  # pylint: disable=import-outside-toplevel
 
-    def main() -> None:
-        args = parse_args()
-        from pyvenv_bootstrap import ensure_venv  # pylint: disable=import-outside-toplevel
-
-        ensure_venv(__file__, requires=("requests", "dotenv"))
+    ensure_venv(__file__, requires=("requests", "dotenv"))
 
 A script below the dependency root inserts the root first::
 
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from pyvenv_bootstrap import ensure_venv  # pylint: disable=import-outside-toplevel
 
-The import is deliberately lazy: importing the SCRIPT as a module (tests,
-sdsc-automations' import-by-path of ``zoho-api.py``) never executes it, so a
-foreign interpreter never needs this file on its path.
+The import is lazy, so importing the script as a module never needs this file.
 
-Dependency root
----------------
-The directory holding this copy (``REPO_ROOT``), or ``root=`` when a script
-names another. It owns ``.venv`` and ONE dependency source, chosen in this order:
+Dependency root: the directory of this copy, or ``root=``. It owns ``.venv`` and ONE
+dependency source, the first of:
 
-* **project mode** — ``pyproject.toml`` with a ``[project]`` table AND a
-  ``uv.lock`` that lists packages → ``uv sync --frozen``. A tool-only pyproject
-  (ruff/mypy config, no ``[project]``) or an empty lock is NOT project mode:
-  ``uv sync`` there yields an empty venv (runai, 2026-09). Needs ``uv``.
-* **requirements mode** — ``requirements.lock`` (``uv pip compile --universal``,
-  policy: enabled unattended callers only) else ``requirements.txt`` →
-  ``uv venv`` + ``uv pip install -r``; without ``uv``: a PATH interpreter that
-  satisfies ``python_min`` + ``python -m venv`` + ``pip install -r``.
+* ``pyproject.toml`` with a ``[project]`` table AND a ``uv.lock`` that lists packages
+  → ``uv sync --frozen`` (needs ``uv``). A tool-only pyproject or an empty lock does
+  not count: ``uv sync`` would give an empty venv.
+* ``requirements.lock``, else ``requirements.txt`` → ``uv pip install -r``; without
+  ``uv``: ``python -m venv`` + ``pip install -r``.
 
-State table (each state → exactly one action)
----------------------------------------------
-usable        python_min holds and every ``requires`` name really imports
-              (``importlib.import_module``, in-process — what the old
-              try-import did; ``find_spec`` misses broken packages) → return.
-              ``force_repo_venv=True`` skips this state.
-in the venv   ``sys.prefix`` IS ``<root>/.venv`` (the interpreter path cannot
-              tell uv venvs apart — they share one base interpreter):
-              stamp current and usable → return; stamp stale → repair
-              (install again) → return; not usable after a re-exec → fail
-              (a broken venv, never an exec loop).
-venv absent   create → install → probe → exec (``allow_create=False`` →
-              ``VenvMissing`` instead of any uv/pip call).
-venv present  probe (real imports + version, in a subprocess) fails, or the
-              stamp is stale → ONE repair install → probe → exec; still failing
-              → fail with the repair command. Under ``allow_create=False`` a
-              venv that probes fine with a stale/missing stamp is selected
-              as is (inside it: accepted), the stamp left for the next run
-              that may install (tp#430) — ``-h`` never fails on a stamp.
-entry         the exec restarts ``sys.modules["__main__"]``, never the caller:
-              ``-m pkg.mod`` → ``-m pkg.mod``, a script → its absolute path, a
-              dir/zipapp → ``argv[0]``; ``-c``/REPL (no entry) → fail, or
-              ``VenvMissing`` under ``allow_create=False`` — before any install.
-sentinel      ``PYVENV_BOOTSTRAPPED=<root>`` is set by the exec. It is trusted
-              ONLY when the process is in the venv; a child started with a bare
-              interpreter inherits it, so outside the venv it is cleared and the
-              normal path runs.
+What happens:
 
-Constraints — do not break these
---------------------------------
-* stdlib only, Python 3.9 syntax (runs before any dependency exists, on the
-  NixOS/HA interpreters too); no ``extdeps`` here.
-* never ``os.chdir()`` — scripts resolve relative paths against the caller's cwd.
-* at most one exec per process (the sentinel), argv[0] absolutised first.
-* the exec target is ``__main__``, never ``script_file``: a library calling
-  ``ensure_venv(__file__)`` at import time restarts its importer (tp#301).
-* creation/repair happens under an ``fcntl.flock`` (``~/.cache/pyvenv/locks/``) with an
-  ``.venv/.pyvenv-incomplete`` marker, so two unattended jobs starting on a
-  fresh clone cannot corrupt one another's install; a marked venv is rebuilt.
-* the dependency input's sha256 is stamped into ``.venv/.pyvenv-input-sha256``;
-  a changed requirements/lock re-installs into the EXISTING venv. The digest
-  is taken BEFORE the install and that value is stamped (v8, tp#3581): an
-  input edited during the install leaves the stamp stale, so the next start
-  re-syncs instead of trusting content that was never installed.
-* ``PYVENV_DEBUG=1`` prints one ``pyvenv: <decision>`` line per decision on
-  stderr (``usable``, ``exec …``, ``create …``, ``repair …``, ``stale-stamp``).
+* ``python_min`` holds and every ``requires`` name really imports → return
+  (``force_repo_venv=True`` skips this).
+* no venv → create, install, probe, re-exec; a venv that is broken or whose
+  dependency source changed → ONE repair install, then the same; still broken → fail
+  with the repair command, never an exec loop.
+* ``allow_create=False`` → ``VenvMissing`` instead of any install; a venv that works
+  but is out of date is used as it is.
+* the re-exec restarts ``__main__`` (a script, ``-m pkg.mod``, a dir/zipapp), never
+  the calling library; ``-c`` and the REPL cannot be restarted → fail.
+
+Constraints, do not break these:
+
+* stdlib only, Python 3.9 syntax: this runs before any dependency exists.
+* never ``os.chdir()``: scripts resolve relative paths against the caller's cwd.
+* at most one exec per process. ``PYVENV_BOOTSTRAPPED=<root>`` marks it; outside the
+  venv an inherited marker is cleared.
+* installs run under a lock in ``~/.cache/pyvenv/locks/``; ``.venv/.pyvenv-incomplete``
+  marks an unfinished one, and a marked venv is rebuilt.
+* ``.venv/.pyvenv-input-sha256`` holds the digest of the dependency source, taken
+  BEFORE the install, so an edit during the install is installed by the next start.
+
+``PYVENV_DEBUG=1`` prints one ``pyvenv: <decision>`` line per decision on stderr.
 """
 
 from __future__ import annotations
@@ -98,7 +62,7 @@ import sys
 import time
 from typing import Any, NoReturn, TextIO
 
-VERSION = 8
+VERSION = 9
 
 _SENTINEL_ENV = "PYVENV_BOOTSTRAPPED"
 _STAMP = ".pyvenv-input-sha256"
@@ -434,7 +398,7 @@ def _create_or_repair(
         except OSError:
             pass
         # Digest what is about to be installed, not what exists afterwards: an
-        # input edited mid-install must leave the stamp stale (tp#3581).
+        # input edited mid-install must leave the stamp stale.
         digest = _input_digest(files) if files else ""
         if not _install(root, mode, files, uv, venv_python):
             _fail(
@@ -493,7 +457,7 @@ def _settle_in_venv(
     else:
         _debug("incomplete" if _incomplete(root) else "stale-stamp")
         if not allow_create and not _incomplete(root) and _usable(requires, python_min):
-            # Selection, not repair (tp#430): the stamp stays stale, so the next
+            # Selection, not repair: the stamp stays stale, so the next
             # run that may install re-syncs the venv and writes it.
             _debug("usable (in the venv, stale stamp kept: repair not allowed)")
             return
@@ -515,7 +479,7 @@ def _entry_argv() -> list[str] | None:
 
     The exec target is the program being run, never the module that happens to
     call ``ensure_venv`` — a library bootstrapping at import time would
-    otherwise re-exec itself with the importer's argv (tp#301).
+    otherwise re-exec itself with the importer's argv.
 
     ``python -m pkg.mod`` → ``["-m", "pkg.mod"]``; a directory/zipapp run →
     ``[abspath(argv[0])]``; a plain script → ``[abspath(__main__.__file__)]``;
@@ -557,7 +521,7 @@ def _exec_entry(
         _fail(f"could not re-exec {' '.join(entry)} under {venv_python}: {exc}")
 
 
-# Stable public API of 40+ managed copies; all options are keyword-only.
+# Stable public API of every managed copy; all options are keyword-only.
 def ensure_venv(  # pylint: disable=too-many-arguments
     script_file: str,
     *,
@@ -625,7 +589,7 @@ def ensure_venv(  # pylint: disable=too-many-arguments
         elif not _incomplete(root) and _probe_venv(venv_python, requires, python_min):
             # A stale or missing stamp (a fresh clone, a lock change, a venv made
             # by `uv sync`) is not a missing venv: select it and keep the stamp
-            # stale, so the next run that may install re-syncs it (tp#430).
+            # stale, so the next run that may install re-syncs it.
             _debug("stale-stamp (selected: repair not allowed)")
         else:
             raise VenvMissing(
