@@ -723,6 +723,6 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
 ## Where things live
 
 - The tool: `bin/browser.py` (single file).
-- Cross-repo overview of who consumes it: `~/obsidian/42-Git/README_AUTOLOGIN.md`.
+- The overview of who consumes it is kept in the owner's private notes, outside this repo.
 - Private/local notes: `CLAUDE.local.md` (gitignored); `CLAUDE.md` is a gitignored
   shim that imports this file.
