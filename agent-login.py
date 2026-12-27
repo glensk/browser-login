@@ -1149,13 +1149,11 @@ SAFARI_ROUTES: dict[str, SafariRoute] = {
             # labels. abs-albert, navidrome-albert: Safari is sent to the
             # Cloudflare Access 2FA page (albertha.cloudflareaccess.com), not
             # the site's form (both also carry a listing identity:
-            # SAFARI_IDENTITY_READ_SAFE); homeassistant: Safari is logged in
-            # (no login page to read); immich: 502 Bad Gateway. jellyfin:
+            # SAFARI_IDENTITY_READ_SAFE); immich: 502 Bad Gateway. jellyfin:
             # labelled in B5 (read through the B4 system PAC).
             ("abs-albert", "https://audiobookshelf.dom42.space/audiobookshelf/"),
             ("aurral", "https://aurral.dom42.space/"),
             ("calibre", "https://calibre.dom42.space/me"),
-            ("homeassistant", "https://ha.dom42.space/"),
             ("immich", "https://immich.dom42.space/photos"),
             ("jellyfin", "https://jellyfin.dom42.space/web/#/home"),
             ("kavita-admin", "https://kavita.dom42.space/home"),
@@ -1255,6 +1253,7 @@ SAFARI_IDENTITY_READ_SAFE = False
 # `safari_why` → `admin_account` unless the site has a route.
 SAFARI_INFEASIBLE: dict[str, str] = {
     "google-kindle": "albert_only",
+    "homeassistant": "albert_only",  # the owner account: never an agent's
     "authentik-test3": "account_unproven",
     "mullvad": "not_opted_in",
     "cloudflare": "refused",
