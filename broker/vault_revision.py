@@ -38,6 +38,11 @@ DEVICE_NAME = "login-broker revision check"
 # Bitwarden's DeviceType ``MacOsCLI``.
 DEVICE_TYPE = "24"
 USER_AGENT = "login-broker-revision/1"
+# Vaultwarden >= 1.38.0 answers a login without this header with HTTP 400
+# (version_header_missing). Strict semver, so no zero-padded month; an account on
+# V2 encryption needs at least 2026.10.1. The probe decrypts nothing, so this need
+# not match the installed ``bw``.
+CLIENT_VERSION = "2026.11.2"
 
 # (request, timeout_s) -> (HTTP status, body bytes); raises OSError on a
 # transport failure. Tests inject a fake.
@@ -192,6 +197,7 @@ class RevisionProbe:
                 "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
                 "Accept": "application/json",
                 "User-Agent": USER_AGENT,
+                "Bitwarden-Client-Version": CLIENT_VERSION,
             },
         )
         status, body = self.transport(req, self.timeout_s)
@@ -219,6 +225,7 @@ class RevisionProbe:
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/json",
                 "User-Agent": USER_AGENT,
+                "Bitwarden-Client-Version": CLIENT_VERSION,
             },
         )
         return self.transport(req, self.timeout_s)

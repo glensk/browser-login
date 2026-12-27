@@ -3,9 +3,11 @@ Vaultwarden's account revision is unchanged (fakes only: no bw, no network)."""
 
 from __future__ import annotations
 
-# pylint: disable=wrong-import-position
+# pylint: disable=wrong-import-position,missing-function-docstring
+# pylint: disable=missing-class-docstring,too-few-public-methods
 import json
 import os
+import re
 import sys
 import urllib.request
 from pathlib import Path
@@ -308,6 +310,12 @@ def test_probe_caches_the_token_and_reads_the_revision():
         f"{SERVER}/api/accounts/revision-date",
         f"{SERVER}/api/accounts/revision-date",
     ]
+    # Vaultwarden 1.38.0 refuses a login without a strict-semver client version;
+    # V2 accounts need >= 2026.10.1 (urllib stores header names capitalized)
+    for req in t.requests:
+        version = req.get_header("Bitwarden-client-version") or ""
+        assert re.fullmatch(r"(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}", version)
+        assert tuple(map(int, version.split("."))) >= (2026, 10, 1)
     form = t.requests[0].data
     assert isinstance(form, bytes)
     assert b"grant_type=client_credentials" in form and b"scope=api" in form
