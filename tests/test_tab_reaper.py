@@ -58,6 +58,7 @@ from fake_cdp import FakeCdp
 
 _REPO = Path(__file__).resolve().parent.parent
 _BROWSER_PY = _REPO / "bin" / "browser.py"
+_BROWSER_IMPL_PY = _BROWSER_PY.with_name("browser_impl.py")
 sys.path.insert(0, str(_REPO))
 
 
@@ -70,7 +71,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_tab_reaper_test", _BROWSER_PY)
+browser = _load("browser_tab_reaper_test", _BROWSER_IMPL_PY)
 
 HOUR = 3600.0
 

@@ -42,7 +42,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_cookie_migration_test", _REPO / "bin" / "browser.py")
+browser = _load("browser_cookie_migration_test", _REPO / "bin" / "browser_impl.py")
 
 OLD_BIN = "/c/chromium-1248/chrome-mac-arm64/Old.app/Contents/MacOS/Old"
 NEW_BIN = "/c/chromium-1254/chrome-mac-arm64/New.app/Contents/MacOS/New"

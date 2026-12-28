@@ -55,7 +55,7 @@ from broker import (  # noqa: E402
     vault_cache,
 )
 
-_BROWSER_PY = REPO / "bin" / "browser.py"
+_BROWSER_PY = REPO / "bin" / "browser_impl.py"
 
 
 def _load_browser_module():

@@ -53,7 +53,7 @@ def _load(name: str, path: Path) -> Any:
     return mod
 
 
-browser = _load("browser_storage_rewrite_test", REPO / "bin" / "browser.py")
+browser = _load("browser_storage_rewrite_test", REPO / "bin" / "browser_impl.py")
 
 
 def _chromium_installed() -> bool:

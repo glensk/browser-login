@@ -122,7 +122,7 @@ def test_account_tag_is_normalised_and_keyed() -> None:
 
 def test_static_site_names_match_browser_registry() -> None:
     spec = importlib.util.spec_from_file_location(
-        "ws5b_browser", REPO / "bin/browser.py"
+        "ws5b_browser", REPO / "bin/browser_impl.py"
     )
     assert spec and spec.loader
     sys.modules["ws5b_browser"] = browser = importlib.util.module_from_spec(spec)
@@ -1247,17 +1247,26 @@ def test_logged_out_reuse_logs_in_without_clearing(
 def test_deadline_wrapper_keeps_the_identity_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Regression: past the run deadline a wrong account still reads
+    wrong_account, never timeout. The deadline passes by the watchdog's event,
+    not by the clock: a 2.5 s one ended before a loaded Mac started the driver."""
     item = _trio_item("gl-glensk", _user())
     runner = daemon.PlaywrightRunner(tmp_path, dev=True)
     monkeypatch.setattr(runner, "_launch", lambda *_a, **_k: _Ctx(_Page(None)))
 
     gate = _Gate(item.account_name)
-    # after the Playwright driver started, before the run raises
-    gate.deadline = deadline = time.monotonic() + 2.5
+    gate.deadline = time.monotonic() + 3600.0  # never reached by the clock
+    dogs: list[daemon.RunWatchdog] = []
+
+    class _Dog(daemon.RunWatchdog):
+        def __enter__(self) -> daemon.RunWatchdog:
+            dogs.append(self)
+            return super().__enter__()
+
+    monkeypatch.setattr(daemon, "RunWatchdog", _Dog)
 
     def late(*_a: Any, **_k: Any) -> dict:
-        while time.monotonic() <= deadline:
-            time.sleep(0.05)  # the run deadline passes inside the run
+        dogs[0].fired.set()  # the run deadline passes inside the run
         raise daemon.IdentityMismatch(
             identity.WRONG_ACCOUNT, submitted=True, auth_proven=True
         )

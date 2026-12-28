@@ -51,7 +51,7 @@ def _load(name: str, path: Path) -> Any:
     return mod
 
 
-browser = _load("browser_trial_stop_test", REPO / "bin" / "browser.py")
+browser = _load("browser_trial_stop_test", REPO / "bin" / "browser_impl.py")
 
 ENTRY = {
     "site": "shop",

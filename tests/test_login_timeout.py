@@ -51,6 +51,7 @@ from hypothesis import strategies as st
 
 _REPO = Path(__file__).resolve().parent.parent
 _BROWSER_PY = _REPO / "bin" / "browser.py"
+_BROWSER_IMPL_PY = _BROWSER_PY.with_name("browser_impl.py")
 sys.path.insert(0, str(_REPO))
 import agent_login_jobs as jobs  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -64,7 +65,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_login_timeout_test", _BROWSER_PY)
+browser = _load("browser_login_timeout_test", _BROWSER_IMPL_PY)
 
 KEEP = "KEEP0001"
 
@@ -645,7 +646,7 @@ def test_a_fired_deadline_frees_the_lease_the_gate_and_the_registration(cache):
     env["CLAUDE_BROWSER_JOURNAL_FILE"] = str(cache / "journal.jsonl")
     t0 = time.monotonic()
     proc = subprocess.run(
-        [sys.executable, "-c", _HOLDER, str(_BROWSER_PY), "1"],
+        [sys.executable, "-c", _HOLDER, str(_BROWSER_IMPL_PY), "1"],
         capture_output=True,
         text=True,
         env=env,

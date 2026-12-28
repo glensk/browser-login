@@ -75,7 +75,7 @@ ROUTE = "SOCKS5 127.0.0.1:1082; DIRECT"
 
 def _load_browser():
     spec = importlib.util.spec_from_file_location(
-        "browser_broker_pac_test", REPO / "bin" / "browser.py"
+        "browser_broker_pac_test", REPO / "bin" / "browser_impl.py"
     )
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)

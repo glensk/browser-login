@@ -55,7 +55,8 @@ from typing import Any
 SCRIPT = Path(__file__).resolve()
 REPO_ROOT = SCRIPT.parent.parent
 BIN_DIR = REPO_ROOT / "bin"
-BROWSER_PY = BIN_DIR / "browser.py"
+BROWSER_PY = BIN_DIR / "browser.py"  # the launcher (subprocesses)
+BROWSER_IMPL_PY = BIN_DIR / "browser_impl.py"  # the program (path-loaded)
 FOCUS_WATCH_PY = BIN_DIR / "focus_watch.py"
 DEFAULT_STATE = Path.home() / ".local" / "state" / "tp871"
 GATE_JSON = "gate-step0.json"
@@ -1772,7 +1773,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_USAGE
     bootstrap_venv()  # may re-exec under <repo>/.venv
     configure_env(args.state_dir, args.port)
-    browser = load_module("browser", BROWSER_PY)
+    browser = load_module("browser", BROWSER_IMPL_PY)
     fw = load_module("focus_watch", FOCUS_WATCH_PY)
     gate = Gate(
         port=args.port,

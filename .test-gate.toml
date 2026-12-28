@@ -1,0 +1,15 @@
+# Commit test gate, run by the global git pre-commit hook (every `git commit`
+# and `ai.py push`) against the candidate tree. Runner and schema: ai-git's
+# `bin/test-gate.py -h`. One cheap gate only: the test suite is not run here.
+version = 1
+snapshot = ["bin", "scripts"]
+
+[[gate]]
+name = "browser-launcher"
+# bin/browser.py must stay the launcher: an old worktree still holds the whole
+# program under that path. Every commit runs it: `git rebase --continue` skips
+# the pre-commit hook, so a conflict resolved with the old file lands unseen and
+# the next commit, whatever it touches, has to stop.
+paths = ["*"]
+run = ["python3", "scripts/check_launcher.py"]
+timeout_s = 30

@@ -52,7 +52,7 @@ sys.path.insert(0, str(REPO))
 
 from broker import daemon, identity, limiter, vault  # noqa: E402
 
-browser = load_script("bin/browser.py", "ws5kc_browser")
+browser = load_script("bin/browser_impl.py", "ws5kc_browser")
 
 RECIPE = identity.IDENTITIES["keycloak-admin"]
 # the recipe once a non-admin's 403 is seen live

@@ -79,7 +79,7 @@ def _load(name: str, path: Path) -> Any:
     return mod
 
 
-browser = _load("browser_ws2_calibre_test", REPO / "bin" / "browser.py")
+browser = _load("browser_ws2_calibre_test", REPO / "bin" / "browser_impl.py")
 al = _load("agent_login_ws2_calibre_test", REPO / "agent-login.py")
 
 USER = "agent"

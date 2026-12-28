@@ -32,7 +32,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_root_procs_test", _REPO / "bin" / "browser.py")
+browser = _load("browser_root_procs_test", _REPO / "bin" / "browser_impl.py")
 
 
 class _Procs:

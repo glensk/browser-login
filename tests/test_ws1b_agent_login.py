@@ -40,7 +40,7 @@ import agent_login_state as als  # noqa: E402
 import agent_login_toolchain as tc  # noqa: E402
 from broker import safari_cookies as sc  # noqa: E402
 
-browser = load_script("browser_ws1b_test", "bin/browser.py")
+browser = load_script("browser_ws1b_test", "bin/browser_impl.py")
 al = load_script("agent_login_ws1b_test", "agent-login.py")
 
 

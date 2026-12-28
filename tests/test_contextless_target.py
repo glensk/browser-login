@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 from fake_cdp import FakeCdp
 
-_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser.py"
+_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser_impl.py"
 ZOMBIE = "60499E3597E49AFE79DF08901423F10E"
 SW_URL = "https://decide-lan.example.org/sw.js?tok=LEAKTOKEN"
 

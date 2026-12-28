@@ -32,13 +32,16 @@ import pytest
 from ports import unused_port
 
 _BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser.py"
+_BROWSER_IMPL_PY = _BROWSER_PY.with_name("browser_impl.py")
 PORT = unused_port()  # below the ephemeral range: tp#905
 SECRET = "journal-fixture-sentinel"
 
 
 def _load_browser_module():
-    """Import bin/browser.py as a module (it has no module-level playwright import)."""
-    spec = importlib.util.spec_from_file_location("browser_journal_test", _BROWSER_PY)
+    """Import bin/browser_impl.py as a module (it has no module-level playwright import)."""
+    spec = importlib.util.spec_from_file_location(
+        "browser_journal_test", _BROWSER_IMPL_PY
+    )
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     sys.modules["browser_journal_test"] = mod

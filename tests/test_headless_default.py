@@ -46,7 +46,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_headless_test", _REPO / "bin" / "browser.py")
+browser = _load("browser_headless_test", _REPO / "bin" / "browser_impl.py")
 sys.path.insert(0, str(_REPO))
 import agent_login_jobs as jobs  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -617,7 +617,7 @@ def test_bring_to_front_raises_inside_a_guided_login(cache, monkeypatch):
 
 
 def test_token_and_slack_session_never_raise():
-    src = (_REPO / "bin" / "browser.py").read_text(encoding="utf-8")
+    src = (_REPO / "bin" / "browser_impl.py").read_text(encoding="utf-8")
     assert '_bring_to_front(page, "token")' not in src
     assert '_bring_to_front(page, "slack-session")' not in src
     assert browser._JOURNAL_RAISING_CMDS == frozenset({"doctor"})

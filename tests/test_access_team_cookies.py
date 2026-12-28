@@ -35,7 +35,7 @@ COOKIE_VALUE = "VALUE-MUST-NOT-PRINT"
 
 
 def _load_browser() -> Any:
-    path = REPO / "bin" / "browser.py"
+    path = REPO / "bin" / "browser_impl.py"
     spec = importlib.util.spec_from_file_location("browser_access_team_test", path)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)

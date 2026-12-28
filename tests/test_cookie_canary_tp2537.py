@@ -43,7 +43,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_cookie_canary_test", _REPO / "bin" / "browser.py")
+browser = _load("browser_cookie_canary_test", _REPO / "bin" / "browser_impl.py")
 
 APP_OK = "/c/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app"
 APP_NEW = (

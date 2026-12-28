@@ -54,7 +54,7 @@ sys.path.insert(0, str(REPO))
 
 from broker import bundle, daemon, identity, limiter, vault  # noqa: E402
 
-browser = load_script("bin/browser.py", "bundle_diag_browser")
+browser = load_script("bin/browser_impl.py", "bundle_diag_browser")
 
 CHROME = pytest.mark.skipif(
     not chromium_available(), reason="Playwright Chromium missing"

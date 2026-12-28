@@ -43,7 +43,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_launch_context_test", _REPO / "bin" / "browser.py")
+browser = _load("browser_launch_context_test", _REPO / "bin" / "browser_impl.py")
 
 
 @pytest.fixture

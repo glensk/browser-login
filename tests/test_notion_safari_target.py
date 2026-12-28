@@ -39,7 +39,7 @@ import agent_login_safari as alsafari  # noqa: E402
 import agent_login_state as als  # noqa: E402
 from broker import safari_cookies as sc  # noqa: E402
 
-_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser.py"
+_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser_impl.py"
 
 
 def _load_browser() -> Any:

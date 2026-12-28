@@ -46,6 +46,7 @@ from fake_cdp import FakeCdp
 
 _REPO = Path(__file__).resolve().parent.parent
 _BROWSER_PY = _REPO / "bin" / "browser.py"
+_BROWSER_IMPL_PY = _BROWSER_PY.with_name("browser_impl.py")
 
 
 def _load(name: str, path: Path):
@@ -57,7 +58,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_owned_ledger_test", _BROWSER_PY)
+browser = _load("browser_owned_ledger_test", _BROWSER_IMPL_PY)
 
 KEEP = "KEEP0001"
 OLD_START = "Mon Jan  1 00:00:00 2001"  # no live process started then
@@ -186,7 +187,7 @@ with b._owned_background_page(port):
 
 def _crash_child(port: int, mode: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-c", _CRASH_CHILD, str(_BROWSER_PY), str(port), mode],
+        [sys.executable, "-c", _CRASH_CHILD, str(_BROWSER_IMPL_PY), str(port), mode],
         capture_output=True,
         text=True,
         timeout=60,
@@ -319,7 +320,7 @@ def test_a_reaper_killed_mid_pass_leaves_a_claimable_ledger(fake, cache):
     fake.add("POP1", "https://idp.example/", opener="ROOT")
     path = _write_ledger(cache, [_entry("ROOT")], pid=_dead_pid(), start="x")
     proc = subprocess.run(
-        [sys.executable, "-c", _KILLED_REAPER, str(_BROWSER_PY), str(fake.port)],
+        [sys.executable, "-c", _KILLED_REAPER, str(_BROWSER_IMPL_PY), str(fake.port)],
         capture_output=True,
         text=True,
         timeout=60,
@@ -432,7 +433,7 @@ def test_status_and_preflight_never_reap(fake, cache, monkeypatch):
     monkeypatch.setattr(browser, "_reap_quietly", pytest.fail)
     browser._preflight("logged-in", fake.port)
     browser.cmd_status(fake.port, False)
-    tree = ast.parse(_BROWSER_PY.read_text(encoding="utf-8"))
+    tree = ast.parse(_BROWSER_IMPL_PY.read_text(encoding="utf-8"))
     for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
         if fn.name in ("_preflight", "cmd_status", "_cmd_status_probe", "main"):
             names = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
@@ -463,7 +464,14 @@ def test_guided_a_reaps_the_ledger_of_its_killed_login_child(fake, cache, monkey
         if args[0] != "login":
             return subprocess.CompletedProcess(args, 0, "", "")
         with subprocess.Popen(  # inherits the owner token: it may register
-            [sys.executable, "-c", _CRASH_CHILD, str(_BROWSER_PY), str(port), "hold"],
+            [
+                sys.executable,
+                "-c",
+                _CRASH_CHILD,
+                str(_BROWSER_IMPL_PY),
+                str(port),
+                "hold",
+            ],
             stdout=subprocess.PIPE,
             text=True,
         ) as child:

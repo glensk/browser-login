@@ -21,7 +21,7 @@ Python 3.10+, Playwright (Chromium), Chrome DevTools Protocol (CDP), macOS keych
 
 | File                     | Purpose                                                                                         |
 | :----------------------- | :---------------------------------------------------------------------------------------------- |
-| `bin/browser.py`         | Single-file CLI: browser lifecycle (`up`/`down`/`status`), tab control, JS eval, multi-site login, credential and token management |
+| `bin/browser.py`         | Launcher of `bin/browser_impl.py`, the single-file CLI: browser lifecycle (`up`/`down`/`status`), tab control, JS eval, multi-site login, credential and token management |
 | `pyproject.toml`         | Project metadata and dependencies (playwright, pyotp, requests); `uv` config                    |
 | `.env.example`           | Documents supported environment variables (e.g. `ANTHROPIC_LOGIN_EMAIL`, `BROWSER_CDP_PORT`)    |
 | `.pre-commit-config.yaml`| gitleaks secret scanning hook                                                                   |

@@ -38,7 +38,7 @@ def test_console_sites_are_wired_per_account() -> None:
 
 
 def test_browser_registers_the_console_site() -> None:
-    browser = _load("browser_console_under_test", _REPO / "bin" / "browser.py")
+    browser = _load("browser_console_under_test", _REPO / "bin" / "browser_impl.py")
     names = {s.name: s for s in browser._sites()}
     assert names["console"].logged_in is browser.cmd_console_logged_in
     assert "platform.claude.com" in names["console"].aliases
@@ -48,7 +48,7 @@ def test_browser_registers_the_console_site() -> None:
 def test_console_magic_link_is_its_own_host(monkeypatch: pytest.MonkeyPatch) -> None:
     import base64
 
-    browser = _load("browser_console_ml_under_test", _REPO / "bin" / "browser.py")
+    browser = _load("browser_console_ml_under_test", _REPO / "bin" / "browser_impl.py")
     tail = base64.b64encode(b"me@example.org").decode()
     console = f"https://platform.claude.com/magic-link#tok123:{tail}"
     claude = f"https://claude.ai/magic-link#tok123:{tail}"

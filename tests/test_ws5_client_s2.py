@@ -61,7 +61,7 @@ def _load(rel: str, name: str) -> Any:
     return module
 
 
-browser = _load("bin/browser.py", "ws5s2_browser")
+browser = _load("bin/browser_impl.py", "ws5s2_browser")
 # agent-login: its rows, checks.json and agents.md (the leak test)
 al = _load("agent-login.py", "ws5s2_agent_login")
 

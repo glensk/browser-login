@@ -16,7 +16,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location(
-    "browser_venv_under_test", REPO / "bin" / "browser.py"
+    "browser_venv_under_test", REPO / "bin" / "browser_impl.py"
 )
 assert _spec and _spec.loader
 browser: Any = importlib.util.module_from_spec(_spec)
@@ -79,7 +79,7 @@ def test_dependency_probe_imports_nothing() -> None:
         "print([n for n in names if n in sys.modules])\n"
     )
     done = subprocess.run(
-        [sys.executable, "-I", "-c", script, str(REPO / "bin" / "browser.py")],
+        [sys.executable, "-I", "-c", script, str(REPO / "bin" / "browser_impl.py")],
         capture_output=True,
         text=True,
         timeout=300,
@@ -134,7 +134,7 @@ def test_a_run_parses_and_probes_once(
     monkeypatch.setattr(browser, "_journal_set_argv", lambda _args: None)
     monkeypatch.setattr(browser, "_preflight", lambda _cmd, _port: None)
     monkeypatch.setattr(browser, "_journaled_dispatch", lambda _args, _port: 0)
-    source = (REPO / "bin" / "browser.py").read_text(encoding="utf-8")
+    source = (REPO / "bin" / "browser_impl.py").read_text(encoding="utf-8")
     block = source[source.rindex('\nif __name__ == "__main__":') :]
     with pytest.raises(SystemExit) as exc:
         # pylint: disable-next=exec-used

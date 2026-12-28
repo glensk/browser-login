@@ -279,7 +279,7 @@ def test_no_reply_report_or_audit_line_carries_a_length_or_hash(
 
 
 def test_the_client_has_no_password_check_label() -> None:
-    src = (REPO / "bin" / "browser.py").read_text(encoding="utf-8")
+    src = (REPO / "bin" / "browser_impl.py").read_text(encoding="utf-8")
     assert "password_check" not in src
     agent = (REPO / "agent-login.py").read_text(encoding="utf-8")
     assert "--fingerprint" not in agent and "credctl.py check -T" in agent
@@ -736,7 +736,7 @@ def _load(name: str, path: Path) -> Any:
 
 @pytest.fixture(scope="module")
 def browser() -> Any:
-    return _load("browser_rotation_test", REPO / "bin" / "browser.py")
+    return _load("browser_rotation_test", REPO / "bin" / "browser_impl.py")
 
 
 @pytest.fixture(scope="module")

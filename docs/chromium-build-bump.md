@@ -8,7 +8,7 @@ for Testing.app`), so a new build is NOT on the list: it gets no key, and the pr
 writes no cookies to disk — logins work until the next restart, then all are gone.
 Never work around it with `--use-mock-keychain` (Albert, 2026-11-21).
 
-Guards in `bin/browser.py`:
+Guards in `bin/browser_impl.py`:
 
 - `PINNED_CHROMIUM_REVISION`: every instance launches only this build.
 - Pre-launch Keychain check (`_keychain_grant_gate`, read-only `security dump-keychain

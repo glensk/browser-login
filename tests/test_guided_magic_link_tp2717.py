@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 _REPO = Path(__file__).resolve().parent.parent
-_BROWSER_PY = _REPO / "bin" / "browser.py"
+_BROWSER_PY = _REPO / "bin" / "browser_impl.py"
 sys.path.insert(0, str(_REPO))
 
 import agent_login_claude as claude  # noqa: E402  pylint: disable=wrong-import-position
@@ -31,7 +31,7 @@ import agent_login_jobs as jobs  # noqa: E402  pylint: disable=wrong-import-posi
 
 
 def _load_browser_module():
-    """Import bin/browser.py as a module (it has no module-level playwright import)."""
+    """Import bin/browser_impl.py as a module (it has no module-level playwright import)."""
     spec = importlib.util.spec_from_file_location("browser_tp2717_b4", _BROWSER_PY)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)

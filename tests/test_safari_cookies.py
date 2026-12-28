@@ -32,7 +32,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_safari_test", ROOT / "bin" / "browser.py")
+browser = _load("browser_safari_test", ROOT / "bin" / "browser_impl.py")
 al = _load("agent_login_safari_test", ROOT / "agent-login.py")
 
 NOW = time.time()

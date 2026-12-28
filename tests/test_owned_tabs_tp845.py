@@ -58,6 +58,7 @@ from playwright.sync_api import Error as PlaywrightError
 
 _REPO = Path(__file__).resolve().parent.parent
 _BROWSER_PY = _REPO / "bin" / "browser.py"
+_BROWSER_IMPL_PY = _BROWSER_PY.with_name("browser_impl.py")
 
 
 def _load(name: str, path: Path):
@@ -69,7 +70,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_owned_tabs_test", _BROWSER_PY)
+browser = _load("browser_owned_tabs_test", _BROWSER_IMPL_PY)
 
 KEEP = "KEEP0001"
 ME = "me@example.org"
@@ -760,7 +761,7 @@ def test_open_reuse_navigates_the_same_url_tab(fake, cache, monkeypatch, capsys)
 
 
 def _tree() -> ast.Module:
-    return ast.parse(_BROWSER_PY.read_text(encoding="utf-8"))
+    return ast.parse(_BROWSER_IMPL_PY.read_text(encoding="utf-8"))
 
 
 def test_match_page_is_called_only_by_eval_attached():
@@ -773,7 +774,7 @@ def test_match_page_is_called_only_by_eval_attached():
 
 
 def test_the_url_pickers_are_gone_and_no_context_is_forged():
-    src = _BROWSER_PY.read_text(encoding="utf-8")
+    src = _BROWSER_IMPL_PY.read_text(encoding="utf-8")
     for name in ("_pick_page", "_pick_portal_page", "_close_stale_cscs_tabs"):
         assert not hasattr(browser, name), name
         assert name not in src, name

@@ -30,7 +30,7 @@ sys.path.insert(0, str(REPO))
 
 from broker import daemon, identity  # noqa: E402
 
-browser = load_script("bin/browser.py", "ws5nd_browser")
+browser = load_script("bin/browser_impl.py", "ws5nd_browser")
 
 ND = "https://music.ws5nd.example"
 CHECK = f"{ND}/app/#/album/recentlyAdded"

@@ -36,12 +36,12 @@ from typing import Any
 import pytest
 from pw_bound import PwHolder
 
-_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser.py"
+_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser_impl.py"
 BACKSTOP_S = 120  # one test: two driver starts and one bounded stop
 
 
 def _load_browser_module() -> Any:
-    """Import bin/browser.py as a module (no module-level playwright import)."""
+    """Import bin/browser_impl.py as a module (no module-level playwright import)."""
     spec = importlib.util.spec_from_file_location("browser_stop_pw_test", _BROWSER_PY)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)

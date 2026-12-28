@@ -35,7 +35,7 @@ import agent_login_jobs as jobs  # noqa: E402
 import agent_login_state as als  # noqa: E402
 from broker import onboarding  # noqa: E402
 
-browser = load_script("browser_ws3_test", "bin/browser.py")
+browser = load_script("browser_ws3_test", "bin/browser_impl.py")
 al = load_script("agent_login_ws3_test", "agent-login.py")
 
 

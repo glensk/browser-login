@@ -35,7 +35,7 @@ sys.path.insert(0, str(REPO))
 
 from broker import daemon, identity, vault  # noqa: E402
 
-browser = load_script("bin/browser.py", "ws5dsm_browser")
+browser = load_script("bin/browser_impl.py", "ws5dsm_browser")
 
 RECIPE = identity.IDENTITIES["dsm"]
 ORIGIN = "https://synology.dom42.space"

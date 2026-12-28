@@ -47,7 +47,7 @@ sys.path.insert(0, str(REPO))
 
 from broker import authentik, daemon, identity, limiter, recipes, vault  # noqa: E402
 
-browser = load_script("bin/browser.py", "ak_browser")
+browser = load_script("bin/browser_impl.py", "ak_browser")
 
 ORIGIN = "https://auth.dev.renku.ch"
 OTHER = "https://other.ak-test.example"

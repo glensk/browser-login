@@ -16,27 +16,12 @@ from __future__ import annotations
 # pylint: disable=unused-argument
 import base64
 import contextlib
-import importlib.util
 import json
-import sys
-from pathlib import Path
 
 import pytest
+from chromium_page import load_script
 
-_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser.py"
-
-
-def _load_browser_module():
-    """Import bin/browser.py as a module (it has no module-level playwright import)."""
-    spec = importlib.util.spec_from_file_location("browser_under_test", _BROWSER_PY)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["browser_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-browser = _load_browser_module()
+browser = load_script("bin/browser_impl.py", "browser_under_test")
 
 ME = "me@example.com"
 SUBJECT = "Your secure link to Claude.ai is here | x"

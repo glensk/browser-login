@@ -20,7 +20,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser.py"
+_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser_impl.py"
 
 
 def _load_browser() -> Any:

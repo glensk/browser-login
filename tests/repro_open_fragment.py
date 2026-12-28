@@ -337,7 +337,7 @@ def main() -> int:
     os.environ["CLAUDE_BROWSER_CACHE_DIR"] = str(root / "cache")
     os.environ.pop("CLAUDE_BROWSER_LEASE_HELD", None)
     (root / "cache").mkdir()
-    browser = load_script("bin/browser.py", "tp1900_browser")
+    browser = load_script("bin/browser_impl.py", "tp1900_browser")
     if not chromium_executable():
         print("no Playwright Chromium", file=sys.stderr)
         return 2

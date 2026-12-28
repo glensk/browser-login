@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser.py"
+_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser_impl.py"
 
 
 def _load_browser_module():

@@ -32,7 +32,7 @@ import test_ws1b_safari as w  # noqa: E402
 
 import agent_login_safari as s  # noqa: E402
 
-browser = chromium_page.load_script("bin/browser.py", "browser_tp1643_recipe_test")
+browser = chromium_page.load_script("bin/browser_impl.py", "browser_tp1643_recipe_test")
 al = chromium_page.load_script("agent-login.py", "agent_login_tp1643_recipe_test")
 
 NOTION = s.RECIPES["notion"]

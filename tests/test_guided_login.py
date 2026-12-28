@@ -46,6 +46,7 @@ from ports import unused_port
 
 _REPO = Path(__file__).resolve().parent.parent
 BROWSER_PY = _REPO / "bin" / "browser.py"
+BROWSER_IMPL_PY = BROWSER_PY.with_name("browser_impl.py")
 PY = sys.executable
 
 
@@ -58,7 +59,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_guided_test", BROWSER_PY)
+browser = _load("browser_guided_test", BROWSER_IMPL_PY)
 # The real verdict, before fixtures stub it out.
 _REAL_VERDICT = browser._unknown_clients_verdict
 PORT = unused_port()  # the nominal CDP port of the in-process tests
@@ -431,7 +432,7 @@ with bp._maintenance("slack", "B", port=port) as tx:
 
 def _owner(cache: Path, port: int) -> subprocess.Popen:
     proc = subprocess.Popen(
-        [PY, "-c", _OWNER, str(BROWSER_PY), str(port)],
+        [PY, "-c", _OWNER, str(BROWSER_IMPL_PY), str(port)],
         env=_env(cache),
         stdout=subprocess.PIPE,
         stdin=subprocess.DEVNULL,
@@ -1121,7 +1122,7 @@ def test_two_concurrent_preflights_run_one_revert(cache, tmp_path):
                 PY,
                 "-c",
                 _RACER,
-                str(BROWSER_PY),
+                str(BROWSER_IMPL_PY),
                 str(port),
                 str(flag),
                 str(log),

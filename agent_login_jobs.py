@@ -61,6 +61,8 @@ def log_ts_prefix(python: str) -> tuple[str, ...]:
 
 
 BROWSER_PY = Path(__file__).resolve().parent / "bin" / "browser.py"
+# The launcher (BROWSER_PY) only runs; `_browser_module` loads the program itself.
+BROWSER_IMPL_PY = BROWSER_PY.with_name("browser_impl.py")
 LAUNCH_LABEL = "com.albert.agent-login-check"
 LAUNCH_PLIST = Path.home() / "Library" / "LaunchAgents" / f"{LAUNCH_LABEL}.plist"
 LAUNCH_LOG = Path.home() / "Library" / "Logs" / f"{LAUNCH_LABEL}.log"
@@ -739,20 +741,20 @@ def browser_mode() -> str | None:
 
 
 def _browser_module() -> ModuleType:
-    """bin/browser.py loaded as a module, fresh, for the CURRENT instance.
+    """bin/browser_impl.py loaded as a module, fresh, for the CURRENT instance.
 
     browser.py reads $CLAUDE_BROWSER_INSTANCE (and so its cache dir, where the
     headed lease lives) at import time, and `site_instance` changes it per
     site — hence a fresh load per guided login instead of a cached import.
     """
-    spec = importlib.util.spec_from_file_location("browser_py_guided", BROWSER_PY)
+    spec = importlib.util.spec_from_file_location("browser_py_guided", BROWSER_IMPL_PY)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {BROWSER_PY}")
+        raise RuntimeError(f"cannot load {BROWSER_IMPL_PY}")
     mod = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(mod)
     except SystemExit as exc:  # e.g. an unknown $CLAUDE_BROWSER_INSTANCE
-        raise RuntimeError(f"cannot load {BROWSER_PY}: {exc.code}") from None
+        raise RuntimeError(f"cannot load {BROWSER_IMPL_PY}: {exc.code}") from None
     return mod
 
 

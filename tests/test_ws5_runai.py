@@ -44,7 +44,7 @@ sys.path.insert(0, str(REPO))
 
 from broker import daemon, identity, limiter, vault  # noqa: E402
 
-browser = load_script("bin/browser.py", "ws5runai_browser")
+browser = load_script("bin/browser_impl.py", "ws5runai_browser")
 
 RECIPE = identity.IDENTITIES["runai"]
 # the recipe as it was before its admin answer was seen live: the

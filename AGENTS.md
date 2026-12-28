@@ -2,8 +2,9 @@
 
 ## What this is
 
-A single shared, logged-in Chromium (`bin/browser.py`, one file) that CLI tools and AI
-agents drive over the Chrome DevTools Protocol (CDP), plus a multi-site auto-login
+A single shared, logged-in Chromium (`bin/browser.py`, launcher of the one-file
+program `bin/browser_impl.py`) that CLI tools and AI agents drive over the Chrome
+DevTools Protocol (CDP), plus a multi-site auto-login
 framework. A **provider**: other repos depend on it, not the reverse. See `README.md`.
 
 ## Environment
@@ -15,7 +16,7 @@ framework. A **provider**: other repos depend on it, not the reverse. See `READM
 
 ## Build / test / lint
 
-- Python: `ruff format bin/ && ruff check bin/ && mypy bin/browser.py && uv run pylint bin/browser.py`
+- Python: `ruff format bin/ && ruff check bin/ && mypy bin/browser_impl.py && uv run pylint bin/browser_impl.py`
   (`uv sync` first). Shell: `shellcheck`.
 - Pre-commit: `pre-commit run --all-files` (gitleaks secret scan)
 - Smoke test: `bin/browser.py -h` must exit 0; `browser.py up && browser.py status`.
@@ -28,8 +29,9 @@ framework. A **provider**: other repos depend on it, not the reverse. See `READM
 - **No secrets, ever** — this is a public repo. Configuration is env vars + keychain
   *labels* only. gitleaks must stay clean.
 - The shared browser is LIVE infrastructure with the user's real sessions: never
-  `down`/`switch`/`login` it casually, and never edit `bin/browser.py` in place from a
-  subagent while consumers may exec it — use a worktree.
+  `down`/`switch`/`login` it casually, and never edit `bin/browser.py` or
+  `bin/browser_impl.py` in place from a subagent while consumers may exec it — use a
+  worktree.
 - Every subcommand supports `-h/--help`; every CLI flag has a short and long form.
 - Consumers own tabs by target id: `open -N URL` → `eval -T <id>` → `close -i <id>`
   (in a `finally`). Never pick a tab by URL or URL substring in new code.

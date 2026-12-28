@@ -33,7 +33,7 @@ import agent_login_jobs as jobs  # noqa: E402
 import agent_login_safari as s  # noqa: E402
 
 EPFL_OAUTH = Path.home() / "obsidian/42-Git/sdsc/email/epfl_oauth.py"
-_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser.py"
+_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser_impl.py"
 
 
 def _load_browser() -> Any:

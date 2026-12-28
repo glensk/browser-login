@@ -30,7 +30,7 @@ import agent_login_safari as alsafari  # noqa: E402
 from broker import identity  # noqa: E402
 from broker import safari_cookies as sc  # noqa: E402
 
-browser = load_script("browser_m365_test", "bin/browser.py")
+browser = load_script("browser_m365_test", "bin/browser_impl.py")
 al = load_script("agent_login_m365_test", "agent-login.py")
 
 ALIASES = (

@@ -26,7 +26,7 @@ from pw_bound import bound_test, chrome_mark
 
 sys.path.insert(0, str(REPO))
 
-browser = load_script("bin/browser.py", "openfragchromium_browser")
+browser = load_script("bin/browser_impl.py", "openfragchromium_browser")
 
 CDP_START_S = 60  # the disposable Chromium's DevTools port answers (load-tolerant)
 EVAL_BUDGET_S = 20.0

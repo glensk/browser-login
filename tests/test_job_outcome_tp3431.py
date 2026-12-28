@@ -30,7 +30,7 @@ from ws3_fixtures import load_script  # noqa: E402
 import job_outcome  # noqa: E402
 
 al = load_script("agent_login_tp3431_test", "agent-login.py")
-browser = load_script("browser_tp3431_test", "bin/browser.py")
+browser = load_script("browser_tp3431_test", "bin/browser_impl.py")
 sweep_cli = load_script("access_sweep_tp3431_test", "bin/access_sweep.py")
 
 

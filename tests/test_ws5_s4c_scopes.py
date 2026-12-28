@@ -29,7 +29,7 @@ sys.path.insert(0, str(REPO))
 
 from broker import bundle, daemon, identity, vault  # noqa: E402
 
-browser = load_script("bin/browser.py", "ws5s4c_browser")
+browser = load_script("bin/browser_impl.py", "ws5s4c_browser")
 
 KC = "custos.datascience.ch"
 RUNAI = "sdsc.run.ai"

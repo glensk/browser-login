@@ -65,7 +65,7 @@ def _load(name: str, path: Path) -> Any:
     return mod
 
 
-browser = _load("browser_ws2_cscs_test", REPO / "bin" / "browser.py")
+browser = _load("browser_ws2_cscs_test", REPO / "bin" / "browser_impl.py")
 
 
 def _chromium_installed() -> bool:
@@ -1928,6 +1928,12 @@ def test_past_the_deadline_some_errors_stay_themselves(
 
     monkeypatch.setattr(daemon, "RunWatchdog", _NeverFires)
     monkeypatch.setattr(runner, "_launch", lambda *_a, **_k: _Ctx())
+    # No real Playwright start inside the deadline, as in the test above.
+    import playwright.sync_api  # pylint: disable=import-outside-toplevel
+
+    monkeypatch.setattr(
+        playwright.sync_api, "sync_playwright", lambda: contextlib.nullcontext(object())
+    )
 
     class _Gate:
         deadline = 0.0

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 # pylint: disable=protected-access,missing-function-docstring
 # pylint: disable=import-error,wrong-import-position
-import importlib.util
 import json
 import sys
 from collections.abc import Iterator
@@ -20,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from chromium_page import load_script
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
@@ -27,20 +27,8 @@ sys.path.insert(0, str(REPO))
 import agent_login_state as als  # noqa: E402
 from broker import identity, onboarding  # noqa: E402
 
-
-def _script(rel: str) -> Any:
-    """A repo script as a module of its own (registered: dataclasses
-    resolve their module by name)."""
-    name = "ws5_" + Path(rel).stem.replace("-", "_")
-    spec = importlib.util.spec_from_file_location(name, REPO / rel)
-    assert spec and spec.loader
-    sys.modules[name] = module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-browser = _script("bin/browser.py")
-al = _script("agent-login.py")
+browser = load_script("bin/browser_impl.py", "ws5_browser_impl")
+al = load_script("agent-login.py", "ws5_agent_login")
 
 GITLAB = ("gitlab-sdsc-admin", "gitlab-sdsc-glensk", "gitlab-sdsc-test")
 

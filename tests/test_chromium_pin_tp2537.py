@@ -38,7 +38,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_chromium_pin_test", _REPO / "bin" / "browser.py")
+browser = _load("browser_chromium_pin_test", _REPO / "bin" / "browser_impl.py")
 PIN = browser.PINNED_CHROMIUM_REVISION
 
 

@@ -22,7 +22,7 @@ Repository = "https://github.com/glensk/browser-login"
 # certifi >= 2026.10.19 drops the eMudhra-compromised roots; exempt it from the
 # global 7-day exclude-newer window
 exclude-newer-package = { certifi = "2026-10-21" }
-# This repo ships a single script (bin/browser.py), not an importable package.
+# This repo ships a CLI (bin/browser.py + bin/browser_impl.py), not an importable package.
 package = false
 # Note: browser.py ALSO self-bootstraps an isolated venv at
 # ~/.cache/claude-browser/venv on first run (it installs playwright/pyotp/requests

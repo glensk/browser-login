@@ -28,7 +28,7 @@ from pw_bound import PwHolder, bound_test, chrome_mark, tracking
 
 sys.path.insert(0, str(REPO))
 
-browser = load_script("bin/browser.py", "ws5s2cdp_browser")
+browser = load_script("bin/browser_impl.py", "ws5s2cdp_browser")
 
 ND = "https://music.ws5c.example"
 ELSEWHERE = "https://elsewhere.ws5c.example"

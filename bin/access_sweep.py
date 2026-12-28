@@ -5,7 +5,7 @@ The LaunchAgent com.albert.browser-access-sweep runs this. With `-A` (and no
 instance env, CDP port or cache dir pinning one browser) it first probes
 every known instance's CDP port and exits 0 at once when none listens —
 `sweep-access -A` sweeps, records and prints nothing for a stopped instance
-either (its outcome report: ``noop``). Otherwise it imports browser.py as a
+either (its outcome report: ``noop``). Otherwise it imports browser_impl.py as a
 module (its cached bytecode, instead of compiling the whole file as a script
 every run) and runs
 ``browser.py sweep-access ARGS`` in this process: same sweep, same state
@@ -99,9 +99,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     sys.path.insert(0, str(BIN))
     sys.argv = [str(BIN / "browser.py"), *forward_argv(args)]
-    import browser  # pylint: disable=import-outside-toplevel
+    import browser_impl  # pylint: disable=import-outside-toplevel
 
-    return int(browser.main())
+    return int(browser_impl.main())
 
 
 if __name__ == "__main__":

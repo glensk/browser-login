@@ -37,6 +37,7 @@ from fake_cdp import FakeCdp
 
 _REPO = Path(__file__).resolve().parent.parent
 _BROWSER_PY = _REPO / "bin" / "browser.py"
+_BROWSER_IMPL_PY = _BROWSER_PY.with_name("browser_impl.py")
 
 
 def _load(name: str, path: Path):
@@ -48,7 +49,7 @@ def _load(name: str, path: Path):
     return mod
 
 
-browser = _load("browser_reap_tp1759_test", _BROWSER_PY)
+browser = _load("browser_reap_tp1759_test", _BROWSER_IMPL_PY)
 
 KEEP = "KEEP0001"
 LSTART = "Thu Nov  6 09:16:00 2026"
@@ -173,7 +174,8 @@ def test_late_listing_within_the_poll_is_bound_and_closed_counted(
         if len(markers) == 2:  # the tab is listed on the poll's second look
             fake.add("LATE0001", browser._owned_marker_url(marker))
             late.append("LATE0001")
-        return real_marker_target(port, marker)
+        found: str | None = real_marker_target(port, marker)
+        return found
 
     monkeypatch.setattr(browser, "_marker_target", spy)
     with pytest.raises(browser.OwnedTabError, match="did not answer"):

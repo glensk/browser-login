@@ -37,7 +37,7 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
 
 ## Build / test / lint
 
-- Python: `ruff format bin/ && ruff check bin/ && mypy bin/browser.py && uv run pylint bin/browser.py`
+- Python: `ruff format bin/ && ruff check bin/ && mypy bin/browser_impl.py && uv run pylint bin/browser_impl.py`
   (`uv sync` first — pylint has to run inside the project venv so the deferred
   playwright/pyotp/requests imports resolve).
 - Shell: `shellcheck` (no shell scripts currently)
@@ -636,7 +636,7 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   `securityd` (tp#504). Writes are delete-then-add pinned to the default keychain,
   never `add-generic-password -U`. Reads wait for a locked keychain.
 - The shared browser is LIVE infrastructure with the user's real sessions:
-  never `down`/`switch`/`login` it casually, and never edit `bin/browser.py`
+  never `down`/`switch`/`login` it casually, and never edit `bin/browser.py` / `bin/browser_impl.py`
   in place from a subagent while consumers may exec it — use a worktree.
 - **Headless = plain Chrome UA**: `--headless=new` says `HeadlessChrome`, which
   Cloudflare challenges (claude.ai, chatgpt.com); headless launches pass
@@ -645,7 +645,7 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
 - **Instances**: `CLAUDE_BROWSER_INSTANCE=private` runs a second shared browser
   (own profile `~/.cache/claude-browser-private`, CDP 9223, own coordination
   files) — for Albert's private claude.ai account, since one profile holds one
-  claude.ai session. Known instances: `INSTANCE_PORTS` in `bin/browser.py`.
+  claude.ai session. Known instances: `INSTANCE_PORTS` in `bin/browser_impl.py`.
   A launchd context may cold-start only the instances in
   `LAUNCHD_START_INSTANCES` (just `private`: public hosts only, so the missing
   Local Network grant costs nothing, tp#3307); `up` refuses it (exit 75,
@@ -722,7 +722,15 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
 
 ## Where things live
 
-- The tool: `bin/browser.py` (single file).
+- The tool: `bin/browser.py`, a small launcher, and the program `bin/browser_impl.py`
+  (single file, a module: no shebang, no x bit). Python compiles a script on every run but caches an imported module
+  (`bin/__pycache__/browser_impl.cpython-*.pyc`), which saves most of a short
+  command's CPU time. Run the launcher (jobs, self-spawns: `_launcher_path()`); load
+  or read the module in code and tests — importing the launcher raises ImportError.
+- `.test-gate.toml` + `scripts/check_launcher.py`: a commit that puts the whole
+  program back into `bin/browser.py` (e.g. copied from a worktree made before the
+  split) is refused. A rebase conflict resolved that way skips the commit hook; the
+  next commit is refused instead. Move such a change to `bin/browser_impl.py`.
 - The overview of who consumes it is kept in the owner's private notes, outside this repo.
 - Private/local notes: `CLAUDE.local.md` (gitignored); `CLAUDE.md` is a gitignored
   shim that imports this file.

@@ -44,7 +44,7 @@ from conftest import DeniedSubprocess, FakeSecurityPopen, _executable, _security
 # test. ``_exec_security`` and the live router are the only users.
 _REAL_POPEN = subprocess.Popen
 
-_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser.py"
+_BROWSER_PY = Path(__file__).resolve().parent.parent / "bin" / "browser_impl.py"
 
 
 def _load_browser_module():
