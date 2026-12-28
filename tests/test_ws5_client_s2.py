@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
-import dataclasses
 import importlib.util
 import json
 import os
@@ -1341,15 +1340,12 @@ def test_a_single_account_kavita_item_needs_the_admin(  # pylint: disable=too-ma
     make_broker: Any,
     result_file: Path,
     capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The side nav shows for every Kavita user: the check passed for a
     non-admin session. An item that names a recipe is proven although no
     other item shares its login, and only the item's account with the Admin
     role passes."""
     ctx, _app = storage_chrome
-    recipe = dataclasses.replace(identity.IDENTITIES["kavita"], live_confirmed=True)
-    monkeypatch.setitem(identity.IDENTITIES, "kavita", recipe)
     admin, family, token = _user(), _user(), secrets.token_hex(16)
     make_broker(
         [

@@ -1133,9 +1133,12 @@ IDENTITIES: dict[str, IdentityRecipe] = {
         live_confirmed=True,
         forms=("username",),
     ),
-    # Kavita, from its source (v0.8.8.3 to v0.9.2), NOT seen live yet — hence
-    # `live_confirmed` False: no item can use the recipe until the answers
-    # below were checked on the site. The web app (account.service.ts) keeps
+    # Kavita, from its source (v0.8.8.3 to v0.9.2). Live 2026-12-28 as the
+    # admin account, value-free: 200 `application/json; charset=utf-8`,
+    # `username` a string, `roles` a list of strings holding `Admin`;
+    # RECIPE_JS itself returned found / admin true. A non-admin's role list
+    # was not seen live: `admin_false_confirmed` stays False, so only an
+    # admin item may use the recipe. The web app (account.service.ts) keeps
     # its user object as JSON in localStorage `kavita-user`; its `token` is
     # the bearer of every API call (jwt.interceptor.ts). `GET /api/Account`
     # (AccountController.GetCurrentUserAsync) takes no user parameter and
@@ -1155,7 +1158,8 @@ IDENTITIES: dict[str, IdentityRecipe] = {
         admin_role="Admin",
         allowed_sites=("kavita-admin",),
         origin="https://kavita.dom42.space",
-        live_confirmed=False,
+        live_confirmed=True,
+        admin_false_confirmed=False,
         forms=("username",),
     ),
     # DSM 7 Web API (synology.dom42.space, a DS218; the dsm-albert and

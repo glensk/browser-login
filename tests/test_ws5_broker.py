@@ -166,8 +166,9 @@ def test_recipes_are_reviewed_and_unconfirmed_ones_absent() -> None:
     assert identity.usable_recipe("authentik") is identity.IDENTITIES["authentik"]
     # dsm (live 2026-10-13): usable; readonly, user and admin items
     assert identity.usable_recipe("dsm") is identity.IDENTITIES["dsm"]
-    # kavita: from Kavita's source, not seen live yet
-    for name in ("kavita", "nope", None):
+    # kavita (live 2026-12-28): usable; admin items only (`item_recipe`)
+    assert identity.usable_recipe("kavita") is identity.IDENTITIES["kavita"]
+    for name in ("nope", None):
         assert identity.usable_recipe(name) is None
 
 
