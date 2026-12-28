@@ -1386,7 +1386,11 @@ def _pinned_python() -> str:
         return ""
 
 
-def ensure_deps():  # literal "def ensure_deps():" required by pre-commit hook
+# Kept on purpose instead of the shared pyvenv_bootstrap: the check here only
+# locates the packages (fast start, bf468cc; the helper imports them), and it
+# maintains ~/.cache/claude-browser/venv, which the browser-login skill names for
+# ad-hoc scripts. A swap makes sense only once the helper has a locate-only check.
+def ensure_deps():
     """Auto-create an isolated venv (NOT cscs-api's) and re-exec into it.
 
     Browser deps (playwright) are heavy, so they live in a dedicated venv under
