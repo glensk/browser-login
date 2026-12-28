@@ -138,6 +138,7 @@ def test_recipes_are_reviewed_and_unconfirmed_ones_absent() -> None:
         "gitlab",
         "audiobookshelf",
         "navidrome",
+        "kavita",
         "dsm",
         "authentik",
         "runai",
@@ -165,7 +166,8 @@ def test_recipes_are_reviewed_and_unconfirmed_ones_absent() -> None:
     assert identity.usable_recipe("authentik") is identity.IDENTITIES["authentik"]
     # dsm (live 2026-10-13): usable; readonly, user and admin items
     assert identity.usable_recipe("dsm") is identity.IDENTITIES["dsm"]
-    for name in ("nope", None):
+    # kavita: from Kavita's source, not seen live yet
+    for name in ("kavita", "nope", None):
         assert identity.usable_recipe(name) is None
 
 
@@ -1517,3 +1519,44 @@ def test_js_audiobookshelf_bearer_from_local_storage(chrome: tuple[Any, _Api]) -
         identity.local_verdict(got, got["_nonce"], name, "user")
         == identity.INDETERMINATE
     )
+
+
+@pytest.mark.launches_chrome
+@CHROME
+def test_js_kavita_fails_closed(chrome: tuple[Any, _Api]) -> None:
+    """The bearer comes out of the stored JSON object; a missing or odd
+    token, a 401/403 and an unreadable record or role list never prove the
+    admin, whatever the stored object claims."""
+    page, api = chrome
+    name, token = _user(), secrets.token_hex(16)
+    page.goto("https://kavita.dom42.space/home")
+
+    def verdict(stored: str | None = None) -> str:
+        if stored is not None:
+            page.evaluate("s => localStorage.setItem('kavita-user', s)", stored)
+        got = _run(page, "kavita", page.url, goto=False)
+        assert token not in json.dumps(got) and name not in json.dumps(got)
+        return identity.local_verdict(got, got["_nonce"], name, "admin")
+
+    claim = {"username": name, "roles": ["Admin"]}
+    good = {"username": name, "roles": ["Login", "Admin"]}
+    api.body = good
+    assert verdict() == identity.LOGGED_OUT
+    for stored in ("not json", json.dumps(claim), json.dumps({"token": [token]})):
+        assert verdict(stored) == identity.INDETERMINATE
+    assert not api.seen_auth  # nothing was sent without a token
+    assert verdict(json.dumps({**claim, "token": token})) == identity.MATCH
+    assert api.seen_auth == [f"Bearer {token}"]
+    for roles in (None, [], "Admin", {"Admin": True}, ["Admin", 1]):
+        api.body = {**good, "roles": roles}
+        assert verdict() == identity.INDETERMINATE
+    api.body = {"roles": ["Admin"]}
+    assert verdict() == identity.INDETERMINATE
+    api.body = good
+    for status, want in (
+        (401, identity.LOGGED_OUT),
+        (403, identity.LOGGED_OUT),
+        (500, identity.INDETERMINATE),
+    ):
+        api.status = status
+        assert verdict() == want

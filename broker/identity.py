@@ -617,6 +617,9 @@ class IdentityRecipe:  # pylint: disable=too-many-instance-attributes  # one rev
     # `X-SYNO-TOKEN`).
     auth: str = "cookie"
     token_key: str = ""
+    # bearer-local-storage: the `token_key` value is a JSON object and the
+    # token sits at this field path in it (Kavita). None = the value itself.
+    token_item_field: tuple[str, ...] | None = None
     # The request header a localStorage token travels in: `auth_header:
     # <auth_scheme><token>`.
     auth_header: str = "Authorization"
@@ -631,6 +634,9 @@ class IdentityRecipe:  # pylint: disable=too-many-instance-attributes  # one rev
     admin_field: tuple[str, ...] | None = None
     admin_true: tuple[object, ...] = (True,)
     admin_false: tuple[object, ...] = (False,)
+    # `admin_field` is a list of role names: this one in it = admin, a
+    # non-empty list of strings without it = not admin, anything else no bit.
+    admin_role: str = ""
     # GitLab exposes `is_admin` only to admins: absent means "not admin".
     absent_admin_is_false: bool = False
     # DSM: `success` must be true. An error code in `logged_out_codes` is
@@ -814,6 +820,7 @@ def recipe_problem(  # pylint: disable=too-many-return-statements,too-many-branc
         recipe.ok_field,
         recipe.error_code_field,
         recipe.syno_token_field,
+        recipe.token_item_field,
     ):
         if field_path is not None and not all(
             isinstance(k, str) and _FIELD_KEY.match(k) for k in field_path
@@ -831,6 +838,10 @@ def recipe_problem(  # pylint: disable=too-many-return-statements,too-many-branc
             return f"bad auth_header {recipe.auth_header!r}"
         if not _AUTH_SCHEME.match(recipe.auth_scheme):
             return "bad auth_scheme"
+    if recipe.token_item_field and recipe.auth != "bearer-local-storage":
+        return "token_item_field needs bearer-local-storage"
+    if recipe.admin_role and not recipe.admin_field:
+        return "admin_role needs an admin_field (the role list)"
     if recipe.path_claim or recipe.claim_field:
         if recipe.auth != "jwt-local-storage":
             return "path_claim needs jwt-local-storage"
@@ -1120,6 +1131,31 @@ IDENTITIES: dict[str, IdentityRecipe] = {
         claim_field=("id",),
         admin_field=("isAdmin",),
         live_confirmed=True,
+        forms=("username",),
+    ),
+    # Kavita, from its source (v0.8.8.3 to v0.9.2), NOT seen live yet — hence
+    # `live_confirmed` False: no item can use the recipe until the answers
+    # below were checked on the site. The web app (account.service.ts) keeps
+    # its user object as JSON in localStorage `kavita-user`; its `token` is
+    # the bearer of every API call (jwt.interceptor.ts). `GET /api/Account`
+    # (AccountController.GetCurrentUserAsync) takes no user parameter and
+    # answers the token's own user: `username` and `roles`, read from the
+    # server's database per request; it creates no token. The role `Admin`
+    # (PolicyConstants.AdminRole) is what the admin-only endpoints such as
+    # /api/Users require. The stored object's own `username` and `roles` are
+    # the page's claim and are never read.
+    "kavita": IdentityRecipe(
+        name="kavita",
+        path="/api/Account",
+        id_field=("username",),
+        auth="bearer-local-storage",
+        token_key="kavita-user",
+        token_item_field=("token",),
+        admin_field=("roles",),
+        admin_role="Admin",
+        allowed_sites=("kavita-admin",),
+        origin="https://kavita.dom42.space",
+        live_confirmed=False,
         forms=("username",),
     ),
     # DSM 7 Web API (synology.dom42.space, a DS218; the dsm-albert and
@@ -1804,6 +1840,11 @@ RECIPE_JS = r"""async (a) => {
       let t = null;
       try { t = localStorage.getItem(a.token_key); } catch (e) { t = null; }
       if (typeof t !== 'string' || !t) return out('logged_out', {why: 'no token'});
+      if (a.token_item_field) {
+        // the token inside a stored JSON object (never logged, never returned)
+        try { t = get(JSON.parse(t), a.token_item_field); } catch (e) { t = null; }
+        if (typeof t !== 'string' || !t) return out('indeterminate', {why: 'token'});
+      }
       if (a.auth === 'jwt-local-storage') {
         const claims = jwt(t);
         if (claims === null) return out('indeterminate', {why: 'token'});
@@ -1888,7 +1929,10 @@ RECIPE_JS = r"""async (a) => {
     let admin = null;
     if (a.admin_field) {
       const v = get(body, a.admin_field);
-      if (v === undefined && a.absent_admin_is_false) admin = false;
+      if (a.admin_role) {
+        if (Array.isArray(v) && v.length && v.every(x => typeof x === 'string'))
+          admin = v.indexOf(a.admin_role) >= 0;
+      } else if (v === undefined && a.absent_admin_is_false) admin = false;
       else if (a.admin_true.indexOf(v) >= 0) admin = true;
       else if (a.admin_false.indexOf(v) >= 0) admin = false;
     } else if (a.auth === 'syno-token' && a.admin_probe) {
@@ -1946,6 +1990,7 @@ def recipe_args(
         "nonce": nonce_hex,
         "auth": recipe.auth,
         "token_key": recipe.token_key,
+        "token_item_field": opt(recipe.token_item_field),
         "auth_header": recipe.auth_header,
         "auth_scheme": recipe.auth_scheme,
         "path_claim": recipe.path_claim,
@@ -1954,6 +1999,7 @@ def recipe_args(
         "admin_field": opt(recipe.admin_field),
         "admin_true": list(recipe.admin_true),
         "admin_false": list(recipe.admin_false),
+        "admin_role": recipe.admin_role,
         "absent_admin_is_false": recipe.absent_admin_is_false,
         "ok_field": opt(recipe.ok_field),
         "error_code_field": opt(recipe.error_code_field),

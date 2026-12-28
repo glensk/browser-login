@@ -13252,8 +13252,10 @@ def _broker_identity_gate(site: str, port: int | None = None) -> int | None:
 
 def _identity_needed(site: str) -> bool:
     """Does a logged-in claim for `site` need the server identity proof? A
-    multi-account item does; so does any item when the broker listing is
-    unreadable (the proof then fails closed)."""
+    multi-account item does; so does one that names an identity recipe (its
+    sentinel shows for every user of the site: Kavita), as in the broker's
+    own proof; so does any item when the broker listing is unreadable (the
+    proof then fails closed)."""
     try:
         sites = _broker_sites()
     except BrokerUnavailable:
@@ -13262,7 +13264,9 @@ def _identity_needed(site: str) -> bool:
     if entry is None:
         return False
     return bool(
-        _identity.scope_conflicts(sites).get(site) or entry.get("multi_account") is True
+        entry.get("identity")
+        or _identity.scope_conflicts(sites).get(site)
+        or entry.get("multi_account") is True
     )
 
 
@@ -16757,7 +16761,7 @@ def _client_identity_proof(  # pylint: disable=too-many-return-statements,too-ma
 def _broker_probe_account(
     page: Any, site: str, entry: dict, sentinel: str | None, prove_url: str | None
 ) -> str:
-    """`_broker_probe`, then — for a multi-account item (`prove_url` set) and
+    """`_broker_probe`, then — for an item that needs it (`prove_url` set) and
     only after a VALID proof — the server identity proof in the same page:
     ``match`` keeps VALID, ``logged_out`` is INVALID, any other verdict is
     returned as its code (never VALID)."""
@@ -16785,10 +16789,10 @@ def _broker_check_entry(  # pylint: disable=too-many-return-statements
     included): 0 logged in, 2 not (or cannot tell). `sentinel`: a candidate
     instead of the item's. `claims_account` (default: no candidate): the
     answer says the ITEM'S account is logged in, so the WS5 gate
-    (`_broker_identity_gate`) runs first and a multi-account item needs the
-    server identity proof; `logged-in -x CSS` is a DOM-only question that
-    claims no account and skips both — but never runs in another instance's
-    browser (`_instance_gate`)."""
+    (`_broker_identity_gate`) runs first and an item that shares its login
+    or names a recipe (`_identity_needed`) needs the server identity proof;
+    `logged-in -x CSS` is a DOM-only question that claims no account and skips
+    both — but never runs in another instance's browser (`_instance_gate`)."""
     claims = sentinel is None if claims_account is None else claims_account
     gated = (
         _broker_identity_gate(site, port)

@@ -1073,8 +1073,9 @@ Item fields (`broker/vault.py`; written with credentials' `broker-add.py`):
 
 The broker refuses an item that would put a second account into a scope of
 the same instance (`identity_rules`). A multi-account item passes `browser.py logged-in`
-only with the **server identity proof**: the item's reviewed recipe (gitlab,
-audiobookshelf, navidrome, dsm, authentik, runai, keycloak-admin) asks the
+only with the **server identity proof**, and so does any item that names an
+`agent_identity`: the item's reviewed recipe (gitlab, audiobookshelf, navidrome,
+dsm, authentik, runai, keycloak-admin; kavita once live-confirmed) asks the
 site's own API in an isolated world of the probe tab, against a one-use broker
 challenge; only a digest crosses CDP or the socket, never a username or token.
 Without a usable recipe the item reads `identity_unproven` and is never logged

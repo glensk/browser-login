@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import dataclasses
 import importlib.util
 import json
 import os
@@ -35,9 +36,6 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from broker import daemon, identity, identity_ops, limiter, vault  # noqa: E402
-
-# isort: split
 from chromium_page import APP_SW  # noqa: E402
 from pw_bound import (  # noqa: E402
     PwHolder,
@@ -46,6 +44,9 @@ from pw_bound import (  # noqa: E402
     module_holder,
     set_phase,
 )
+
+# isort: split
+from broker import daemon, identity, identity_ops, limiter, vault  # noqa: E402
 
 
 def _load(rel: str, name: str) -> Any:
@@ -1328,6 +1329,74 @@ def test_a_foreign_storage_token_session_is_cleared_by_one_check(
     assert _record(result_file, 2)["code"] == "logged_out"
     assert fake.op_names().count("identity_challenge") == 1
     assert _guard_mismatches(fake, site) == 1 and app.api_calls == 1
+
+
+KAVITA = "https://kavita.dom42.space"  # the recipe's pinned origin, faked here
+
+
+@pytest.mark.launches_chrome
+@CHROME
+def test_a_single_account_kavita_item_needs_the_admin(  # pylint: disable=too-many-locals
+    storage_chrome: tuple[Any, _StorageApp],
+    make_broker: Any,
+    result_file: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The side nav shows for every Kavita user: the check passed for a
+    non-admin session. An item that names a recipe is proven although no
+    other item shares its login, and only the item's account with the Admin
+    role passes."""
+    ctx, _app = storage_chrome
+    recipe = dataclasses.replace(identity.IDENTITIES["kavita"], live_confirmed=True)
+    monkeypatch.setitem(identity.IDENTITIES, "kavita", recipe)
+    admin, family, token = _user(), _user(), secrets.token_hex(16)
+    make_broker(
+        [
+            _raw(
+                "kavita-admin",
+                admin,
+                fill_origins=KAVITA,
+                check_url=f"{KAVITA}/home",
+                cookie_hosts="kavita.dom42.space",
+                storage_keys=json.dumps({KAVITA: ["kavita-user"]}),
+                privilege="admin",
+                identity="kavita",
+            )
+        ]
+    )
+    answer: dict[str, Any] = {}  # the server's /api/Account record
+
+    def handle(route: Any) -> None:
+        if route.request.resource_type == "document":
+            body = "<p id=me>side nav</p>"
+            route.fulfill(status=200, content_type="text/html", body=body)
+            return
+        assert route.request.url == f"{KAVITA}/api/Account"
+        assert route.request.method == "GET"
+        assert route.request.headers.get("authorization") == f"Bearer {token}"
+        route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(answer)
+        )
+
+    ctx.route(f"{KAVITA}/**", handle)
+    # the page's own claim (always an admin's here) is never the proof
+    session = {"username": admin, "roles": ["Admin"], "token": token}
+    _set_storage(ctx, KAVITA, {"kavita-user": json.dumps(session)})
+    for name, roles, code in (
+        (admin, ["Login", "Admin"], "ok"),
+        (admin, ["Login"], "privilege_mismatch"),
+        (family, ["Login"], "wrong_account"),  # last: it clears the session
+    ):
+        answer.update(username=name, roles=roles)
+        browser._result_begin("logged-in", "kavita-admin", str(result_file))
+        rc = browser._broker_logged_in(9222, "kavita-admin")
+        assert rc == (0 if code == "ok" else 2)
+        assert _record(result_file, rc)["code"] == code
+    assert "kavita-user" not in _storage(ctx, KAVITA)
+    out = capsys.readouterr()
+    for value in (token, admin, family):
+        assert value not in out.out + out.err + result_file.read_text()
 
 
 def test_a_storage_clear_that_cannot_be_confirmed_says_so(
