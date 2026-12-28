@@ -1392,17 +1392,12 @@ def ensure_deps():  # literal "def ensure_deps():" required by pre-commit hook
     Browser deps (playwright) are heavy, so they live in a dedicated venv under
     ~/.cache to avoid bloating the cscs-api client's .venv. A new venv gets the
     repo's pinned Python, whatever the current folder is (`uv venv` alone reads
-    the pin of the folder it runs in).
+    the pin of the folder it runs in). The probe only locates the modules:
+    importing them (requests: urllib3, ssl) would slow down every command.
     """
-    try:
-        import playwright  # noqa: F401  # pylint: disable=unused-import
-        import pyotp  # noqa: F401  # pylint: disable=unused-import
-        import requests  # noqa: F401  # pylint: disable=unused-import
-        import websockets  # noqa: F401  # pylint: disable=unused-import
-
+    modules = ("playwright", "pyotp", "requests", "websockets")
+    if all(importlib.util.find_spec(name) is not None for name in modules):
         return
-    except ImportError:
-        pass
 
     venv_dir = Path.home() / ".cache" / "claude-browser" / "venv"
     venv_python = venv_dir / "bin" / "python3"
@@ -1447,14 +1442,14 @@ def ensure_deps():  # literal "def ensure_deps():" required by pre-commit hook
 
 
 #: Raw-CDP-only subcommands (tp#1963): they never import Playwright — only
-#: `websockets` (`_cdp_ws_call`) — so `ensure_deps`' Playwright import probe
+#: `websockets` (`_cdp_ws_call`) — so `ensure_deps`' probe for all four packages
 #: is skipped while websockets imports.
 _RAW_CDP_CMDS = frozenset({"sweep-access"})
 
 
 def _ensure_cmd_deps(cmd: str | None) -> None:
     """`ensure_deps`, except for a raw-CDP command whose `websockets` imports
-    already (the every-minute `sweep-access` pays no Playwright import)."""
+    already (the every-minute `sweep-access` needs no Playwright)."""
     if cmd in _RAW_CDP_CMDS:
         try:
             import websockets  # noqa: F401  # pylint: disable=unused-import
@@ -24510,7 +24505,7 @@ def _reexec_in_instance(inst: str) -> None:
 
 def main() -> int:
     """Parse, bootstrap, and dispatch; a timed-out Playwright attach is a ❌ line."""
-    args = parse_args()
+    args = parse_args()  # first: -h needs no venv
     _ensure_cmd_deps(args.cmd)
     # WS5: `login`/`logged-in` of a broker item that lives in a role instance
     # (admin/alt) run there — before any registration, gate or journal entry
@@ -24792,6 +24787,4 @@ def _dispatch(args: argparse.Namespace, port: int) -> int:  # pylint: disable=to
 
 
 if __name__ == "__main__":
-    args_ns = parse_args()  # parse first so -h is instant (no venv/import cost)
-    _ensure_cmd_deps(args_ns.cmd)
     sys.exit(main())

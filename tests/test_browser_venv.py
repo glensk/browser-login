@@ -60,3 +60,85 @@ def test_new_venv_gets_the_pinned_python_in_any_folder(
         assert calls[0] == ["uv", "venv", "--python", pin, str(venv)]
     else:
         assert calls[0] == [f"/fake/python{pin}", "-m", "venv", str(venv)]
+
+
+def test_dependency_probe_imports_nothing() -> None:
+    """Regression: the probe imported all four packages (requests: urllib3 and
+    ssl) in every command only to learn that they exist."""
+    script = (
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('browser_probe', sys.argv[1])\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "sys.modules['browser_probe'] = mod\n"
+        "spec.loader.exec_module(mod)\n"
+        "def refuse(*_a, **_k): raise SystemExit('a dependency is missing')\n"
+        "mod.os.execv = refuse\n"
+        "mod.subprocess.run = refuse\n"
+        "mod.ensure_deps()\n"
+        "names = ('playwright', 'pyotp', 'requests', 'websockets')\n"
+        "print([n for n in names if n in sys.modules])\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(REPO / "bin" / "browser.py")],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "[]"), done.stderr
+
+
+@pytest.mark.parametrize("missing", ["playwright", "pyotp", "requests", "websockets"])
+def test_one_missing_dependency_reexecs_into_the_venv(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, missing: str
+) -> None:
+    """Regression: a probe that overlooks one package goes on in an interpreter
+    that fails later, at that package's first use."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    venv = tmp_path / ".cache" / "claude-browser" / "venv"
+    venv.mkdir(parents=True)
+    monkeypatch.setitem(sys.modules, missing, None)  # not importable
+    monkeypatch.setattr(sys, "argv", ["/x/browser.py", "status"])
+    seen: list[list[str]] = []
+
+    def execv(_path: str, argv: list[str]) -> None:
+        seen.append(argv)
+        raise _Reexec
+
+    monkeypatch.setattr(browser.os, "execv", execv)
+    with pytest.raises(_Reexec):
+        browser.ensure_deps()
+    assert seen == [[str(venv / "bin" / "python3"), "/x/browser.py", "status"]]
+
+
+@pytest.mark.parametrize(("arg", "probes"), [("status", 1), ("-h", 0)])
+def test_a_run_parses_and_probes_once(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arg: str,
+    probes: int,
+) -> None:
+    """Regression: the `__main__` block parsed and probed, then `main()` did
+    both again; `-h` must stay free of any probe."""
+    calls: list[str] = []
+    real_parse = browser.parse_args
+
+    def parse_args() -> Any:
+        calls.append("parse")
+        return real_parse()
+
+    monkeypatch.setattr(sys, "argv", ["browser.py", arg])
+    monkeypatch.setattr(browser, "parse_args", parse_args)
+    monkeypatch.setattr(browser, "ensure_deps", lambda: calls.append("probe"))
+    monkeypatch.setattr(browser, "_set_purpose", lambda _purpose: None)
+    monkeypatch.setattr(browser, "_journal_set_argv", lambda _args: None)
+    monkeypatch.setattr(browser, "_preflight", lambda _cmd, _port: None)
+    monkeypatch.setattr(browser, "_journaled_dispatch", lambda _args, _port: 0)
+    source = (REPO / "bin" / "browser.py").read_text(encoding="utf-8")
+    block = source[source.rindex('\nif __name__ == "__main__":') :]
+    with pytest.raises(SystemExit) as exc:
+        # pylint: disable-next=exec-used
+        exec(block, {**vars(browser), "__name__": "__main__"})
+    assert exc.value.code == 0
+    assert calls == ["parse"] + ["probe"] * probes
+    assert ("usage" in capsys.readouterr().out) == (arg == "-h")
