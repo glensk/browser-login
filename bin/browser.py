@@ -2375,9 +2375,7 @@ def _browser_mode(port: int) -> str | None:
         "HeadlessChrome" in str(ver.get("User-Agent", ""))
     )
     if not headless:
-        headless = any(
-            "--headless" in (_proc_command(pid) or "") for pid in _find_root_pids(port)
-        )
+        headless = any("--headless" in cmd for _pid, cmd in _root_procs(port))
     return "headless" if headless else "headed"
 
 
@@ -3217,32 +3215,51 @@ def _is_root_command(cmd: str, port: int) -> bool:
     )
 
 
-def _find_root_pids(port: int) -> list[int]:
-    """PIDs of every root browser process for our profile on `port` (normally ≤1).
+def _root_procs(port: int) -> list[tuple[int, str]]:
+    """(PID, command line) of every root browser process for our profile on `port`.
 
-    pgrep on the debug-port flag catches the whole process tree, so each
-    candidate is re-checked against its command line (`_is_root_command`). More
-    than one hit means two roots on one profile — the corrupted state
-    `_launch_guard` refuses to add to.
+    ONE ``pgrep -lf`` answers for the whole process tree: macOS prints each PID
+    with its full argument list, so no candidate needs a ``ps`` of its own.
+    pgrep matched the flag in the arguments, so an entry that does not show it
+    came without its argument list (procps prints only the name) and is read
+    with `_proc_command`. pgrep prints a line break inside an argument as is: a
+    line without a leading PID continues the entry above, which keeps a child's
+    ``--type=`` in view. Never cached: `down` polls this for a dying process.
     """
+    flag = f"remote-debugging-port={port}"
     try:
         res = subprocess.run(
-            ["pgrep", "-f", f"remote-debugging-port={port}"],
+            ["pgrep", "-lf", flag],
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
         )
     except OSError:
         return []
-    pids: list[int] = []
-    for tok in res.stdout.split():
-        if not tok.strip().isdigit():
-            continue
-        pid = int(tok)
-        cmd = _proc_command(pid)
+    found: list[tuple[int, str]] = []
+    for line in res.stdout.split("\n"):
+        head, _, args = line.partition(" ")
+        if head.isdecimal():
+            found.append((int(head), args))
+        elif line and found:
+            pid, args = found[-1]
+            found[-1] = (pid, f"{args} {line}")
+    roots: list[tuple[int, str]] = []
+    for pid, args in found:
+        cmd = args if flag in args else _proc_command(pid)
         if cmd and _is_root_command(cmd, port):
-            pids.append(pid)
-    return sorted(pids)
+            roots.append((pid, cmd))
+    return sorted(roots)
+
+
+def _find_root_pids(port: int) -> list[int]:
+    """PIDs of every root browser process for our profile on `port` (normally ≤1).
+
+    More than one hit means two roots on one profile — the corrupted state
+    `_launch_guard` refuses to add to.
+    """
+    return [pid for pid, _cmd in _root_procs(port)]
 
 
 def _validated_root_pid(rec: dict | None) -> int | None:
