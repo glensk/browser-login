@@ -1455,6 +1455,61 @@ def test_the_check_page_reports_the_sentinel(
     assert got["verdict"] == ("valid" if server == "valid" else "invalid")
 
 
+_ABORTED = {"server": "indeterminate", "identity": "unknown", "cause": "timeout"}
+_OFFLINE = {**_ABORTED, "cause": "network"}
+_HTTP_503 = {**_ABORTED, "cause": "http", "status": 503}
+_VALID = {"server": "valid", "identity": "match"}
+_LOGGED_OUT = {"server": "invalid", "identity": "unknown"}
+_LOGIN_URL = "https://app.notion.com/login"
+
+
+@pytest.mark.parametrize(
+    ("answers", "url", "left", "rc", "code", "said"),
+    [
+        ([_ABORTED, _VALID], "", 60.0, 0, "ok", "Logged into Notion"),
+        ([_OFFLINE, _VALID], "", 60.0, 0, "ok", "Logged into Notion"),
+        ([_ABORTED, _LOGGED_OUT], "", 60.0, 2, "logged_out", "Not logged into"),
+        ([_ABORTED] * 2, "", 60.0, 2, "indeterminate", "(no server answer within"),
+        ([_OFFLINE] * 2, "", 60.0, 2, "indeterminate", "(network error)"),
+        # no second fetch: a definite answer, an HTTP error, no time left
+        ([_LOGGED_OUT], "", 60.0, 2, "logged_out", "Not logged into"),
+        ([_ABORTED], _LOGIN_URL, 60.0, 2, "logged_out", "Not logged into"),
+        ([_HTTP_503], "", 60.0, 2, "indeterminate", "(HTTP status 503)"),
+        ([_ABORTED], "", 19.0, 2, "indeterminate", "(no server answer within"),
+    ],
+)
+def test_an_aborted_server_check_is_tried_once_more(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    answers: list[dict[str, Any]],
+    url: str,
+    left: float,
+    rc: int,
+    code: str,
+    said: str,
+) -> None:
+    """One slow fetch made a logged-in Notion "could not tell", with no cause."""
+    page = _CheckPage("", url or "https://app.notion.com/")
+    todo = list(answers)
+    monkeypatch.setattr(page, "evaluate", lambda _js, _arg=None: todo.pop(0))
+    monkeypatch.setattr(browser, "_notion_wait_for_login", lambda *_a, **_k: False)
+    monkeypatch.setattr(browser, "_notion_probe_verified", lambda: True)
+    monkeypatch.setattr(browser, "_notion_expected_email", lambda: EMAIL)
+    monkeypatch.setattr(browser, "_with_background_page", lambda _p, _u, fn: fn(page))
+    dl = browser.LoginDeadline(9, "logged-in", "notion", 120.0)
+    dl.armed = True  # never arm(): no watcher thread
+    dl.deadlines = [(browser.time.monotonic() + left, "background_page", left)]
+    monkeypatch.setattr(browser, "_ACTIVE_DEADLINE", [dl])
+    monkeypatch.setattr(browser, "_journal", lambda *_a, **_k: None)
+    browser._result_begin("logged-in", "notion", None)
+    assert browser.cmd_notion_logged_in(9) == rc
+    assert not todo, "a needed second fetch did not run"
+    out = capsys.readouterr()
+    assert said in out.out + out.err
+    assert browser._RESULT.get("code", "ok") == code
+
+
 @pytest.mark.parametrize(
     ("check", "rc"),
     [

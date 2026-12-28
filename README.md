@@ -1437,6 +1437,8 @@ login as `safari-agent`; a guided login as `guided`.
   `~/Library/Logs/com.albert.agent-login-safari-keepalive.log`.
 - **Notion's check is tri-state.** Its server (`loadUserContent`, 10 s) decides
   and the sidebar only corroborates; "cannot tell" is never "logged out".
+  When neither answers, a timed-out or failed request is tried once more;
+  the "could not tell" message names the cause.
   A valid server answer WITH the sidebar is `proof: server+sentinel` (in the
   `-R` record); such a check gives the notion row `sentinel: built-in`, so
   agents.md no longer says "weak proof".

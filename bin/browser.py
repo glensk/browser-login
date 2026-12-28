@@ -20289,9 +20289,9 @@ def _notion_probe(port: int) -> bool:
 # record; its e-mail is compared in the page.
 # Until the probe was verified live (L0: `notion_probe_verified` in the
 # override file) only a 401 is "invalid" (S11): a redirect or any other status
-# cannot tell.
+# cannot tell. `cause` (an enum) and `status` say why it could not.
 NOTION_SERVER_JS = r"""async (p) => {
-  const out = { server: "indeterminate", identity: "unknown" };
+  const out = { server: "indeterminate", identity: "unknown", cause: "answer", status: 0 };
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 10000);
   try {
@@ -20302,7 +20302,10 @@ NOTION_SERVER_JS = r"""async (p) => {
     if (r.status === 401 || (p.verified && r.type === "opaqueredirect")) {
       out.server = "invalid"; return out;
     }
-    if (r.status !== 200) return out;
+    if (r.status !== 200) {  // status 0: an unfollowed redirect
+      if (r.status) { out.cause = "http"; out.status = r.status; }
+      return out;
+    }
     const j = await r.json();
     const users = j && j.recordMap && j.recordMap.notion_user;
     if (!users || typeof users !== "object") return out;
@@ -20318,10 +20321,27 @@ NOTION_SERVER_JS = r"""async (p) => {
     if (p.expected && user) out.identity =
       user.email.toLowerCase() === String(p.expected).toLowerCase() ? "match" : "mismatch";
     return out;
-  } catch (err) { return out; } finally { clearTimeout(timer); }
+  } catch (err) {
+    const name = err && err.name;
+    out.cause = name === "AbortError" ? "timeout" : name === "SyntaxError" ? "answer" : "network";
+    return out;
+  } finally { clearTimeout(timer); }
 }"""
 NOTION_AUTH_COOKIES = ("token_v2", "notion_user_id")
 NOTION_SERVER_VERDICTS = ("valid", "invalid", "indeterminate")
+# Why the server check could not tell, in fixed words (never page text).
+NOTION_CAUSES = {
+    "timeout": "no server answer within 10 s",
+    "network": "network error",
+    "http": "HTTP status",
+    "answer": "unexpected server answer",
+    "page": "the page could not run the server check",
+    "conflict": "the server says logged out, but the workspace is visible",
+    "tab": "the check tab failed",
+}
+# One more fetch (10 s) starts only with this much left on every deadline (the
+# tab's close 5 s included): it never turns "cannot tell" into a timeout exit.
+NOTION_RETRY_MIN_S = 20.0
 
 
 def notion_verdict(
@@ -20384,27 +20404,68 @@ def _notion_user_id(page: Any) -> str:
     return urllib.parse.unquote(found)
 
 
-def _notion_check_page(page: Any, expected: str, verified: bool = False) -> dict:
-    """`_notion_check` in its owned tab (already on app.notion.com)."""
-    sidebar = _notion_wait_for_login(page, timeout_s=30, poll_s=0.5)
-    try:
-        parts = urllib.parse.urlsplit(page.url)
-        on_login = parts.hostname == NOTION_APP_HOST and parts.path.startswith("/login")
-    except Exception:  # pylint: disable=broad-exception-caught
-        on_login = False
+def _notion_server(page: Any, expected: str, verified: bool) -> tuple[str, str, str]:
+    """One `NOTION_SERVER_JS` fetch → (server, identity, cause); the cause is
+    '' unless the server could not tell (a `NOTION_CAUSES` key or ``http-N``)."""
     try:
         raw = page.evaluate(
             NOTION_SERVER_JS,
             {"expected": expected, "verified": verified, "mine": _notion_user_id(page)},
         )
     except Exception:  # pylint: disable=broad-exception-caught
-        raw = {}
+        raw = {"cause": "page"}
     raw = raw if isinstance(raw, dict) else {}
     server = raw.get("server")
     server = server if server in NOTION_SERVER_VERDICTS else "indeterminate"
     ident = raw.get("identity")
     ident = ident if ident in ("match", "mismatch") else "unknown"
+    if server != "indeterminate":
+        return server, ident, ""
+    cause = raw.get("cause")
+    cause = cause if cause in NOTION_CAUSES else "answer"
+    status = raw.get("status")
+    if cause == "http" and isinstance(status, int) and status:
+        cause = f"http-{status}"
+    return server, ident, cause
+
+
+def _notion_retry_fits() -> bool:
+    """True when `NOTION_RETRY_MIN_S` is left on every active deadline."""
+    dl = _active_deadline()
+    if dl is None or not dl.armed:
+        return True
+    with dl.lock:
+        ends = [end for end, _scope, _s in dl.deadlines]
+    return not ends or min(ends) - time.monotonic() >= NOTION_RETRY_MIN_S
+
+
+def _notion_cause_text(cause: str) -> str:
+    """The cause in words for the "could not tell" message."""
+    kind, _, status = cause.partition("-")
+    text = NOTION_CAUSES.get(kind, NOTION_CAUSES["answer"])
+    return f"{text} {status}" if status else text
+
+
+def _notion_check_page(page: Any, expected: str, verified: bool = False) -> dict:
+    """`_notion_check` in its owned tab (already on app.notion.com). A fetch
+    that timed out or failed on the network is tried once more, only when the
+    page cannot tell either (tp#1704)."""
+    sidebar = _notion_wait_for_login(page, timeout_s=30, poll_s=0.5)
+    try:
+        parts = urllib.parse.urlsplit(page.url)
+        on_login = parts.hostname == NOTION_APP_HOST and parts.path.startswith("/login")
+    except Exception:  # pylint: disable=broad-exception-caught
+        on_login = False
+    server, ident, cause = _notion_server(page, expected, verified)
     verdict, proof = notion_verdict(server, sidebar, on_login, verified)
+    if (
+        verdict == "indeterminate"
+        and cause in ("timeout", "network")
+        and _notion_retry_fits()
+    ):
+        _deadline_step("notion:server-retry")
+        server, ident, cause = _notion_server(page, expected, verified)
+        verdict, proof = notion_verdict(server, sidebar, on_login, verified)
     days = _notion_cookie_days(page) if verdict == "valid" else None
     return {
         "verdict": verdict,
@@ -20413,6 +20474,7 @@ def _notion_check_page(page: Any, expected: str, verified: bool = False) -> dict
         "identity": ident if expected else "unconfigured",
         "cookie_days_left": days,
         "sentinel": bool(sidebar),  # the workspace sidebar showed (tp#1633 B4)
+        "cause": (cause or "conflict") if verdict == "indeterminate" else "",
     }
 
 
@@ -20426,8 +20488,9 @@ def _notion_check(port: int, expected: str = "") -> dict:
     """The tri-state Notion check in a fresh background tab: ``verdict``
     (valid / invalid / indeterminate), ``proof`` (server+sentinel / server /
     dom / dom-unverified), ``server``, ``identity`` (match / mismatch /
-    unknown / unconfigured), ``cookie_days_left`` and ``sentinel`` (the
-    sidebar showed). A tab that cannot be opened is indeterminate."""
+    unknown / unconfigured), ``cookie_days_left``, ``sentinel`` (the sidebar
+    showed) and ``cause`` (why it is indeterminate, else ''). A tab that
+    cannot be opened is indeterminate."""
     verified = _notion_probe_verified()
     got = _with_background_page(
         port,
@@ -20443,6 +20506,7 @@ def _notion_check(port: int, expected: str = "") -> dict:
         "identity": "unknown",
         "cookie_days_left": None,
         "sentinel": False,
+        "cause": "tab",
     }
 
 
@@ -20535,7 +20599,8 @@ def cmd_notion_logged_in(port: int) -> int:
         print("Not logged into Notion (app.notion.com).", file=sys.stderr)
         return 2
     _result_fail("client-proof", "indeterminate")
-    print("Notion: could not tell whether it is logged in.", file=sys.stderr)
+    why = _notion_cause_text(str(res.get("cause") or ""))
+    print(f"Notion: could not tell whether it is logged in ({why}).", file=sys.stderr)
     return 2
 
 
