@@ -13,6 +13,7 @@ command stalled the attach for Playwright's 180 s launch default. Pinned here:
   recovered, and closes nothing when the prompt is declined;
 * `status -p` marks only the silent tab;
 * `eval -t` exits 1 at its deadline even while the attach is stuck;
+* `eval --url` never waits for a wedged tab it does not evaluate in;
 * `_cdp_browser_close` gives up within its 5 s budget on a silent browser;
 * `doctor` reports a wedged tab or a stalled attach as ❌, closes its probe
   tab by id, and still re-reads the desktop afterwards.
@@ -1036,7 +1037,7 @@ def test_eval_target_hits_named_target(fake, cache, capsys):
     sent = fake.targets["TAB00002"].received
     assert [m["method"] for m in sent] == ["Runtime.evaluate"]
     assert sent[0]["params"] == {
-        "expression": "(location.host)",
+        "expression": "(() => (location.host))()",
         "awaitPromise": True,
         "returnByValue": True,
     }
@@ -1059,6 +1060,18 @@ def test_eval_target_undefined_prints_null_and_exception_is_rc1(fake, cache, cap
     )
     err = capsys.readouterr().err
     assert "ReferenceError: nope is not defined" in err and "<anonymous>" not in err
+
+
+def test_eval_url_ignores_a_wedged_other_tab(fake, cache, monkeypatch, capsys):
+    """Regression: `eval --url` attached Playwright to every tab, so one wedged
+    foreign tab stalled it until the attach timeout."""
+    monkeypatch.setattr(browser, "_connect", lambda _p: pytest.fail("attached"))
+    fake.add("SILENT01", HUNG_URL, HUNG_TITLE, mode="silent")
+    fake.add("TAB00001", "https://a.example/x", "a").eval_value = {"k": "v"}
+    assert browser.cmd_eval(fake.port, "1", "a.example", timeout_s=30) == 0
+    assert json.loads(capsys.readouterr().out) == {"k": "v"}
+    assert not fake.targets["SILENT01"].received
+    assert not list((cache / "clients").glob("*.json"))  # registration released
 
 
 def test_eval_target_times_out_on_silent_tab(fake, cache, monkeypatch, capsys):
@@ -1172,7 +1185,7 @@ def test_open_wait_option_reaches_cmd_open_and_is_clamped(cache, monkeypatch):
 
     monkeypatch.setattr(browser, "cmd_open", fake_open)
     monkeypatch.setattr(browser, "_preflight", lambda *_a, **_k: None)
-    monkeypatch.setattr(browser, "_ensure_cmd_deps", lambda _cmd: None)
+    monkeypatch.setattr(browser, "_ensure_cmd_deps", lambda *_a: None)
     monkeypatch.setattr(
         sys, "argv", ["browser.py", "--cdp-port", "1", "open", "-w", "7", FRAG_URL]
     )

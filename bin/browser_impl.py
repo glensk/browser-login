@@ -179,7 +179,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, NoReturn
@@ -522,7 +522,9 @@ def _add_open_eval_parsers(sub: Any) -> None:
         "tab). Evaluates only — never navigates it. Exits 1 when no tab "
         "matches — never evaluates in another tab. Several matches: the tab "
         "`open` created last, with a ⚠ line on stderr naming its target id — "
-        "prefer -T with the id `open` printed.",
+        "prefer -T with the id `open` printed. Runs over raw CDP like -T (the "
+        "same JSON-only results); only several matches without an `open` "
+        "record, or a tab that is not showing its URL, attach Playwright.",
     )
     peg.add_argument(
         "-T",
@@ -533,8 +535,9 @@ def _add_open_eval_parsers(sub: Any) -> None:
         "`open -N` printed), over raw CDP on that tab's own websocket — no "
         "Playwright attach, so another tab cannot slow it down. Exits 1 when "
         "the target is gone. Trade-off: the result is returned by value, so "
-        "only JSON-serialisable values survive (undefined prints null), not "
-        "Playwright's richer serialisation. Mutually exclusive with --url.",
+        "only JSON-serialisable values survive (undefined prints null, a Date "
+        "{}, a cyclic object exits 1), not Playwright's richer serialisation. "
+        "Mutually exclusive with --url.",
     )
     pe.add_argument(
         "-t",
@@ -1458,10 +1461,15 @@ def ensure_deps():
 _RAW_CDP_CMDS = frozenset({"sweep-access"})
 
 
-def _ensure_cmd_deps(cmd: str | None) -> None:
+def _ensure_cmd_deps(cmd: str | None, args: argparse.Namespace | None = None) -> None:
     """`ensure_deps`, except for a raw-CDP command whose `websockets` imports
-    already (the every-minute `sweep-access` needs no Playwright)."""
-    if cmd in _RAW_CDP_CMDS:
+    already (the every-minute `sweep-access` needs no Playwright; nor does
+    `eval` with a ``--url`` or ``--target`` in `args` — its Playwright fallback
+    asks for the packages itself)."""
+    raw_eval = cmd == "eval" and bool(
+        getattr(args, "url", None) or getattr(args, "target", None)
+    )
+    if raw_eval or cmd in _RAW_CDP_CMDS:
         try:
             import websockets  # noqa: F401  # pylint: disable=unused-import
 
@@ -7299,9 +7307,144 @@ def _open_background_tab(port: int, browser, url: str) -> dict:
     return {"url": info.get("url", url), "title": info.get("title", ""), "id": tid}
 
 
+#: Why `eval --url` chose a tab among several, for its ⚠ line.
+NEWEST_OPENED_HOW = "the one `open` created last"
+#: `_match_target_raw`: the cap of each read of the browser's own target list.
+EVAL_MATCH_BUDGET_S = 5.0
+
+
+def _warn_several_matches(url_substr: str, count: int, tid: str | None, how: str):
+    """`eval --url`'s ⚠ line on stderr when `count` tabs match."""
+    print(
+        f"⚠ eval --url {url_substr!r}: {count} tabs match — evaluating "
+        f"in target={tid or '?'} ({how}); use -T <id> to address a tab exactly "
+        "(`open` prints target=<id>)",
+        file=sys.stderr,
+    )
+
+
+def _fail_no_match(url_substr: str | None, urls: Iterable[str]) -> int:
+    """`eval --url`'s no-match ❌ line, naming the open tabs' `urls`; exit 1.
+
+    Tabs are named by origin only (tp#337): the path, query, fragment and
+    userinfo of a reset/magic-link/data: tab are secrets, and this line lands
+    in logs and transcripts. Deduplicate ALL hints first (first-appearance
+    order, ×N per repeated origin), THEN cap at 8 — the "+N more" unit is
+    origins, not tabs.
+    """
+    counts: dict[str, int] = {}
+    for url in urls:
+        hint = _tab_hint(url)
+        counts[hint] = counts.get(hint, 0) + 1
+    hints = [h if n == 1 else f"{h} ×{n}" for h, n in counts.items()]
+    open_tabs = ", ".join(hints[:8]) or "none"
+    if len(hints) > 8:
+        open_tabs += f", … (+{len(hints) - 8} more origins)"
+    return _fail(
+        f"No tab matching {url_substr!r} — nothing evaluated. Open one "
+        f"first: browser.py open <url>. Open tabs: {open_tabs}"
+    )
+
+
+def _cdp_tab_call(
+    ws_url: str, method: str, params: dict, left: Callable[[], float]
+) -> CdpResult:
+    """`_cdp_ws_call` on a tab's websocket until `left()` runs out.
+
+    A loaded Mac can miss the one-second handshake cap: it is tried again,
+    which repeats nothing, because the command goes out only after it."""
+    while True:
+        res = _cdp_ws_call(ws_url, method, params, left())
+        if res.opened or res.status != "timeout" or left() <= 0:
+            return res
+
+
+def _default_context_pages(ws_url: str) -> list[dict] | None:
+    """The browser's tabs as ``TargetInfo`` dicts, without the pages of another
+    browser context (a login's throwaway one) and prerendered ones; None when
+    the lists cannot be read.
+
+    ``Target.getBrowserContexts`` names only the non-default contexts. It is
+    asked second: a context created between the two calls cannot own a target
+    already listed.
+    """
+    lists: dict[str, list] = {}
+    for method, key in (
+        ("Target.getTargets", "targetInfos"),
+        ("Target.getBrowserContexts", "browserContextIds"),
+    ):
+        res = _cdp_ws_call(ws_url, method, {}, EVAL_MATCH_BUDGET_S)
+        found = (res.result or {}).get(key) if res.status == "ok" else None
+        if not isinstance(found, list):
+            return None
+        lists[key] = found
+    others = lists["browserContextIds"]
+    return [
+        t
+        for t in lists["targetInfos"]
+        if isinstance(t, dict)
+        and t.get("type") == "page"
+        and not t.get("subtype")
+        and not _is_contextless(t)
+        and t.get("browserContextId") not in others
+    ]
+
+
+def _match_target_raw(
+    port: int, url_substr: str, budget_s: float
+) -> tuple[str | None, int | None]:
+    """`_match_page` for ``--url`` over raw CDP: no Playwright, no attach to any
+    other tab, nothing evaluated.
+
+    ``(target id, None)``: evaluate there. ``(None, exit code)``: the ❌ line
+    is printed. ``(None, None)``: `_eval_attached` must decide — the lists
+    cannot be read, several tabs match and none has an `open` record (its
+    "first in attach order" does not exist here), or the chosen tab shows
+    another document than its listed URL.
+
+    That last check is needed because the target list names a tab by the URL it
+    is LOADING, or failed to load, while the old document or an error page is
+    still in it. ``Page.getFrameTree`` names the committed document; Chromium
+    answers it only once a pending navigation has committed.
+    """
+    deadline = time.monotonic() + budget_s
+    ws_url = _browser_ws_url(port)
+    pages = _default_context_pages(ws_url) if ws_url else None
+    if ws_url is None or pages is None:
+        return None, None
+    urls = {str(t.get("targetId")): str(t.get("url") or "") for t in pages}
+    tids = [
+        tid
+        for tid, url in urls.items()
+        if url_substr in url and not _is_owned_marker(url)
+    ]
+    if not tids:
+        return None, _fail_no_match(url_substr, urls.values())
+    pick = _newest_opened(tids) if len(tids) > 1 else 0
+    if pick is None:
+        return None, None
+    tid = tids[pick]
+    res = _cdp_tab_call(
+        f"{ws_url.rsplit('/devtools/', 1)[0]}/devtools/page/{tid}",
+        "Page.getFrameTree",
+        {},
+        lambda: max(0.0, deadline - time.monotonic()),
+    )
+    if res.status == "timeout":
+        return None, _fail(_eval_timeout_line(budget_s))
+    frame = ((res.result or {}).get("frameTree") or {}).get("frame") or {}
+    shown = f"{frame.get('url') or ''}{frame.get('urlFragment') or ''}"
+    if url_substr not in shown:
+        return None, None
+    if len(tids) > 1:
+        _warn_several_matches(url_substr, len(tids), tid, NEWEST_OPENED_HOW)
+    return tid, None
+
+
 def _match_page(browser, url_substr: str | None):
     """`eval --url`'s tab: ``(ctx, page)``, or ``(ctx, None)`` when none fits.
 
+    Only what `_match_target_raw` leaves open, and `eval` without ``--url``.
     Reserved for `eval` (tp#845): it EVALUATES in the tab it finds and never
     navigates it — no in-repo check or login selects a tab by URL any more
     (they use `_owned_background_page`). With `url_substr`: a tab whose URL
@@ -7325,16 +7468,10 @@ def _match_page(browser, url_substr: str | None):
             return ctx, (matches[0] if matches else None)
         tids = [_page_target_id(pg) for pg in matches]
         pick = _newest_opened(tids)
-        how = "the one `open` created last"
+        how = NEWEST_OPENED_HOW
         if pick is None:
             pick, how = 0, "no open record — the first in attach order"
-        chosen = tids[pick] or "?"
-        print(
-            f"⚠ eval --url {url_substr!r}: {len(matches)} tabs match — evaluating "
-            f"in target={chosen} ({how}); use -T <id> to address a tab exactly "
-            "(`open` prints target=<id>)",
-            file=sys.stderr,
-        )
+        _warn_several_matches(url_substr, len(matches), tids[pick], how)
         return ctx, matches[pick]
     content = [pg for pg in pages if not _is_blank(pg.url)]
     if content:
@@ -7545,6 +7682,14 @@ def cmd_open(
     return _open_new_raw(port, url, keep=keep, wait_s=wait_s)
 
 
+def _eval_timeout_line(timeout_s: float) -> str:
+    """What `eval` says when `timeout_s` passed without a result."""
+    return (
+        f"eval: no result after {timeout_s:g}s (tab unresponsive or expression "
+        "never settled)"
+    )
+
+
 def _eval_watchdog_fire(timeout_s: float) -> None:
     """`eval`'s deadline expired: say so and leave NOW, from the timer thread.
 
@@ -7552,10 +7697,7 @@ def _eval_watchdog_fire(timeout_s: float) -> None:
     exception can reach it. Skipping the atexit handlers is safe: the registry
     flock dies with the process and `_registry_live_clients` reaps the file.
     """
-    sys.stderr.write(
-        f"❌ eval: no result after {timeout_s:g}s (tab unresponsive or expression "
-        "never settled)\n"
-    )
+    sys.stderr.write(f"❌ {_eval_timeout_line(timeout_s)}\n")
     sys.stderr.flush()
     _journal("watchdog", command="eval", timeout_s=timeout_s)  # never raises
     os._exit(1)  # pylint: disable=protected-access
@@ -7574,16 +7716,41 @@ def cmd_eval(
     BEFORE the attach: a timer inside the page could not bound it, because it
     would run in the very renderer that stopped answering (tp#693). An
     abandoned expression may keep running in the page.
+
+    ``-T`` and ``--url`` run over raw CDP; Playwright attaches only without
+    either, or when `_match_target_raw` leaves the choice of the tab to it —
+    never after an expression was sent (it may have written something).
     """
     watchdog = threading.Timer(timeout_s, _eval_watchdog_fire, args=(timeout_s,))
     watchdog.daemon = True
     watchdog.start()
     try:
-        if target is not None:
-            return _eval_target_raw(port, target, js, timeout_s)
+        if target is not None or url_substr:
+            rc = _eval_raw(port, js, url_substr, timeout_s, target)
+            if rc is not None:
+                return rc
+            ensure_deps()  # `_ensure_cmd_deps` left Playwright out
         return _eval_attached(port, js, url_substr)
     finally:
         watchdog.cancel()
+
+
+def _eval_raw(
+    port: int, js: str, url_substr: str | None, timeout_s: float, target: str | None
+) -> int | None:
+    """`eval -T` / `eval --url` over raw CDP, registered (no lease); None when
+    nothing was evaluated and `_eval_attached` must pick the ``--url`` tab."""
+    _require_up(port)  # exit 1 down / 76 unresponsive (tp#3206)
+    release = _registry_register("browser.py", _purpose(), port)
+    try:
+        if target is not None:
+            return _eval_target_raw(port, target, js, timeout_s)
+        tid, rc = _match_target_raw(port, url_substr or "", timeout_s)
+        if tid is None:
+            return rc
+        return _eval_target_raw(port, tid, js, timeout_s, label="eval --url")
+    finally:
+        release()
 
 
 def _cdp_exception_line(details: object) -> str:
@@ -7598,59 +7765,60 @@ def _cdp_exception_line(details: object) -> str:
     return line[:200] or "JS exception"
 
 
-def _eval_target_raw(port: int, tid: str, js: str, budget_s: float) -> int:
-    """`eval -T`: ``Runtime.evaluate`` on target `tid`'s own websocket; print JSON.
+def _eval_target_raw(
+    port: int, tid: str, js: str, budget_s: float, label: str = "eval -T"
+) -> int:
+    """``Runtime.evaluate`` on target `tid`'s own websocket; print the JSON.
 
-    Registers (no lease), finds `tid` in ``/json/list`` and sends ONE
-    ``Runtime.evaluate`` with ``awaitPromise`` and ``returnByValue`` under what
-    is left of `budget_s`. A JS exception, a missing target or a timeout is a
-    ❌ line and exit 1. ``undefined`` prints ``null``; a value JSON cannot hold
-    (NaN, Infinity, -0, a BigInt) prints as its JS spelling in a string.
+    The body of `eval -T` and, with a matched tab, of `eval --url` (`label`
+    names the mode in the ❌ lines); the caller registers. Finds `tid` in
+    ``/json/list`` and sends ONE ``Runtime.evaluate`` with ``awaitPromise`` and
+    ``returnByValue`` under what is left of `budget_s`, the expression wrapped
+    in a function call as Playwright does. A JS exception, a missing target or
+    a timeout is a ❌ line and exit 1. ``undefined`` prints ``null``; a value
+    JSON cannot hold (NaN, Infinity, -0, a BigInt) prints as its JS spelling in
+    a string.
     """
     deadline = time.monotonic() + budget_s
 
     def left() -> float:
         return max(0.0, deadline - time.monotonic())
 
-    _require_up(port)  # exit 1 down / 76 unresponsive (tp#3206)
-    release = _registry_register("browser.py", _purpose(), port)
-    try:
-        listing = _cdp_get(port, "/json/list", timeout=max(0.01, min(2.0, left())))
-        if not isinstance(listing, list):
-            return _fail("could not read the tab list — nothing evaluated.")
-        found = next(
-            (t for t in listing if isinstance(t, dict) and t.get("id") == tid), None
+    listing = _cdp_get(port, "/json/list", timeout=max(0.01, min(10.0, left())))
+    if not isinstance(listing, list):
+        return _fail("could not read the tab list — nothing evaluated.")
+    found = next(
+        (t for t in listing if isinstance(t, dict) and t.get("id") == tid), None
+    )
+    ws_url = found.get("webSocketDebuggerUrl") if found else None
+    if not isinstance(ws_url, str) or not ws_url:
+        return _fail(
+            f"no tab with target id {_id8(tid)} (closed, or not attachable) — "
+            "nothing evaluated."
         )
-        ws_url = found.get("webSocketDebuggerUrl") if found else None
-        if not isinstance(ws_url, str) or not ws_url:
-            return _fail(
-                f"no tab with target id {_id8(tid)} (closed, or not attachable) — "
-                "nothing evaluated."
-            )
-        res = _cdp_ws_call(
-            ws_url,
-            "Runtime.evaluate",
-            {"expression": f"({js})", "awaitPromise": True, "returnByValue": True},
-            left(),
-        )
-        if res.status == "timeout":
-            return _fail(
-                f"eval: no result after {budget_s:g}s (tab unresponsive or "
-                "expression never settled)"
-            )
-        if res.status != "ok" or res.error:
-            return _fail(f"eval -T {_id8(tid)}: {res.error or res.status}")
-        out = res.result or {}
-        if out.get("exceptionDetails"):
-            return _fail(f"eval -T: {_cdp_exception_line(out['exceptionDetails'])}")
-        remote = out.get("result")
-        remote = remote if isinstance(remote, dict) else {}
-        value = remote.get("value", remote.get("unserializableValue"))
-        print(json.dumps(value, indent=2, default=str))
-        _tabstate_touch(tid)
-        return 0
-    finally:
-        release()
+    res = _cdp_tab_call(
+        ws_url,
+        "Runtime.evaluate",
+        {
+            "expression": f"(() => ({js}))()",
+            "awaitPromise": True,
+            "returnByValue": True,
+        },
+        left,
+    )
+    if res.status == "timeout":
+        return _fail(_eval_timeout_line(budget_s))
+    if res.status != "ok" or res.error:
+        return _fail(f"{label} {_id8(tid)}: {res.error or res.status}")
+    out = res.result or {}
+    if out.get("exceptionDetails"):
+        return _fail(f"{label}: {_cdp_exception_line(out['exceptionDetails'])}")
+    remote = out.get("result")
+    remote = remote if isinstance(remote, dict) else {}
+    value = remote.get("value", remote.get("unserializableValue"))
+    print(json.dumps(value, indent=2, default=str))
+    _tabstate_touch(tid)
+    return 0
 
 
 def _eval_attached(port: int, js: str, url_substr: str | None) -> int:
@@ -7659,23 +7827,8 @@ def _eval_attached(port: int, js: str, url_substr: str | None) -> int:
     try:
         ctx, page = _match_page(browser, url_substr)
         if page is None:
-            # Tabs are named by origin only (tp#337): the path, query, fragment
-            # and userinfo of a reset/magic-link/data: tab are secrets, and this
-            # line lands in logs and transcripts. Deduplicate ALL hints first
-            # (first-appearance order, ×N per repeated origin), THEN cap at 8 —
-            # the "+N more" unit is origins, not tabs.
-            counts: dict[str, int] = {}
-            for pg in ctx.pages if ctx is not None else []:
-                hint = _tab_hint(pg.url)
-                counts[hint] = counts.get(hint, 0) + 1
-            hints = [h if n == 1 else f"{h} ×{n}" for h, n in counts.items()]
-            open_tabs = ", ".join(hints[:8]) or "none"
-            if len(hints) > 8:
-                open_tabs += f", … (+{len(hints) - 8} more origins)"
-            return _fail(
-                f"No tab matching {url_substr!r} — nothing evaluated. Open one "
-                f"first: browser.py open <url>. Open tabs: {open_tabs}"
-            )
+            pages = ctx.pages if ctx is not None else []
+            return _fail_no_match(url_substr, [pg.url for pg in pages])
         result = page.evaluate(f"() => ({js})")
         print(json.dumps(result, indent=2, default=str))
         _touch_page(page)
@@ -24582,7 +24735,7 @@ def _reexec_in_instance(inst: str) -> None:
 def main() -> int:
     """Parse, bootstrap, and dispatch; a timed-out Playwright attach is a ❌ line."""
     args = parse_args()  # first: -h needs no venv
-    _ensure_cmd_deps(args.cmd)
+    _ensure_cmd_deps(args.cmd, args)
     # WS5: `login`/`logged-in` of a broker item that lives in a role instance
     # (admin/alt) run there — before any registration, gate or journal entry
     # of THIS instance. A pinned run is refused by the gate instead.

@@ -106,6 +106,10 @@ browser.py eval 'document.title' [-u|--url SUBSTR]  # run JS in the most recent/
                               #   exits 1 (it never falls back to another tab; the error names
                               #   the open tabs by origin only — no path, query or fragment);
                               #   another process's owned tab (about:blank#owned-…) never matches;
+                              #   --url runs over raw CDP like -T, with the same JSON-only results
+                              #   (a Date prints {}, a cyclic object exits 1); Playwright attaches
+                              #   only when several tabs match and none has an `open` record, or
+                              #   the tab is not showing its URL (an error page);
                               #   -t/--timeout SECONDS (default 60) is a hard deadline, attach
                               #   included: ❌ + exit 1 on expiry — JS already running in the
                               #   page is NOT stopped

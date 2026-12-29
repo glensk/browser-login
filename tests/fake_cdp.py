@@ -50,6 +50,9 @@ class FakeTarget:
     # ``browserContextId``; None omits it (a zombie service worker whose
     # context was disposed — Playwright's attach asserts on it).
     context: str | None = "CTX"
+    # The document the tab shows (``Page.getFrameTree``); None: `url` itself.
+    # They differ while a navigation is pending and on an error page.
+    committed: str | None = None
 
 
 def _ws_accept(key: str) -> str:
@@ -108,6 +111,8 @@ class FakeCdp:
         self.create_lose_reply = False
         self.get_targets_fail = False  # Target.getTargets answers with an error
         self.navigate_fail = False  # Page.navigate answers with a CDP error
+        # ``Target.getBrowserContexts``: the non-default contexts.
+        self.other_contexts: list[str] = []
         self.create_params: list[dict] = []
         self.created: list[str] = []
         self.browser_log: list[dict] = []
@@ -241,6 +246,10 @@ class FakeCdp:
                 target.received.append(msg)
                 if mode == "ok" and msg.get("method") == "Page.navigate":
                     conn.send(json.dumps(self._navigate(target, msg)))
+                elif mode == "ok" and msg.get("method") == "Page.getFrameTree":
+                    frame = {"id": target.tid, "url": target.committed or target.url}
+                    reply = {"id": msg["id"], "result": {"frameTree": {"frame": frame}}}
+                    conn.send(json.dumps(reply))
                 elif mode == "ok":
                     conn.send(
                         json.dumps({"id": msg["id"], "result": self._eval(target)})
@@ -331,7 +340,12 @@ class FakeCdp:
         except ConnectionClosed:
             pass
 
-    TARGET_CALLS = ("Target.closeTarget", "Target.getTargets", "Target.createTarget")
+    TARGET_CALLS = (
+        "Target.closeTarget",
+        "Target.getTargets",
+        "Target.getBrowserContexts",
+        "Target.createTarget",
+    )
 
     def _target_call(self, method: str, params: dict) -> tuple[str, dict]:
         """``("ok", result)``, ``("error", {})`` or ``("none", {})`` (no reply)."""
@@ -344,6 +358,8 @@ class FakeCdp:
             if self.get_targets_fail:
                 return "error", {}
             return "ok", {"targetInfos": [self.info(t) for t in self.targets.values()]}
+        if method == "Target.getBrowserContexts":
+            return "ok", {"browserContextIds": list(self.other_contexts)}
         return self._create_target(params)
 
     def _create_target(self, params: dict) -> tuple[str, dict]:

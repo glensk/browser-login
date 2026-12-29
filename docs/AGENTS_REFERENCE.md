@@ -58,8 +58,9 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   or pick a tab by URL substring in new code — a redirect or a user's own tab on
   the same URL defeats URL matching; the target id cannot be impersonated. The
   in-repo checks and logins obey it too (tp#845): they run in
-  `_owned_background_page` / `_background_page_run`; `_match_page` (evaluate
-  only, never navigate) is reserved for `eval --url`.
+  `_owned_background_page` / `_background_page_run`; `_match_target_raw` and its
+  Playwright fallback `_match_page` (evaluate only, never navigate) are reserved
+  for `eval --url`.
 - **Owned-tab ledger** (tp#845): three ownership kinds — maintenance-owned
   (`tx.owned`), in-process ephemeral (`_owned_background_page`: recorded in
   `<cache>/owned/<pid>-<rand>.json`, its flock on the sidecar `.lock` held for
@@ -241,8 +242,12 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   mode on tabs the caller owns — `_caller_owns_all`, tp#1765 — without the
   lease), never
   close the last page (a blank keep-alive first, tp#317), and run over raw CDP
-  under one deadline. `open -N` and `eval -T` are raw CDP too (no Playwright
-  attach). A target without a `browserContextId` (a zombie service worker of a
+  under one deadline. `open -N`, `eval -T` and `eval --url` are raw CDP too (no
+  Playwright attach). `eval --url` leaves the tab to Playwright only while
+  nothing was sent: the lists are unreadable, several tabs match without an
+  `open` record, or the tab's committed document (`Page.getFrameTree`) is not
+  the listed URL — `Target.getTargets` names a URL still loading, or one that
+  failed, while another document is in the tab. A target without a `browserContextId` (a zombie service worker of a
   disposed context) kills Playwright's driver on attach: `_connect` checks
   `Target.getTargets` first and then attaches through `_CdpAttachRelay`
   (127.0.0.1, hides only that browser-level `Target.attachedToTarget` and

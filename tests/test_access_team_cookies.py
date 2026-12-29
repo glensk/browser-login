@@ -13,6 +13,7 @@ from __future__ import annotations
 
 # pylint: disable=protected-access,missing-function-docstring,import-error
 # pylint: disable=wrong-import-position,too-few-public-methods,too-many-lines
+import argparse
 import contextlib
 import importlib.util
 import json
@@ -1202,6 +1203,22 @@ def test_sweep_access_needs_no_playwright(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(browser, "ensure_deps", lambda: seen.append("deps"))
     browser._ensure_cmd_deps("login")
     assert seen == ["deps"]
+
+
+@pytest.mark.parametrize(
+    ("url", "target", "asked"),
+    [("x.test", None, 0), (None, "T1", 0), (None, None, 1)],
+    ids=["url", "target", "neither"],
+)
+def test_raw_eval_needs_no_playwright(
+    monkeypatch: pytest.MonkeyPatch, url: str | None, target: str | None, asked: int
+) -> None:
+    """Regression: only an `eval` that attaches Playwright needs its package."""
+    seen: list[str] = []
+    monkeypatch.setattr(browser, "ensure_deps", lambda: seen.append("deps"))
+    args = argparse.Namespace(url=url, target=target)
+    browser._ensure_cmd_deps("eval", args)
+    assert len(seen) == asked
 
 
 def _load_access_sweep() -> Any:

@@ -779,7 +779,8 @@ def test_the_url_pickers_are_gone_and_no_context_is_forged():
         assert not hasattr(browser, name), name
         assert name not in src, name
     # No context is ever SENT: the field is only READ, by `_is_contextless`
-    # (the attach relay's check for a zombie target without a context).
+    # (the attach relay's check for a zombie target without a context) and by
+    # `eval --url`'s tab list, which skips the pages of any other context.
     readers = {
         fn.name
         for fn in ast.walk(_tree())
@@ -787,8 +788,8 @@ def test_the_url_pickers_are_gone_and_no_context_is_forged():
         for c in ast.walk(fn)
         if isinstance(c, ast.Constant) and c.value == "browserContextId"
     }
-    assert readers == {"_is_contextless"}, readers
-    assert src.count('"browserContextId"') == 1
+    assert readers == {"_is_contextless", "_default_context_pages"}, readers
+    assert src.count('"browserContextId"') == 2
     # every tab is a background one, created by id — the ONE exception is the
     # WS1b import proof's page in its own THROWAWAY browser context (closed in
     # a finally, disposed on detach): it never lives in the shared jar.

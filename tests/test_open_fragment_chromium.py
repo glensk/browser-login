@@ -5,6 +5,9 @@ navigates it; a fragment URL (a pairing code, an OAuth token) must arrive
 untouched and the navigation must verifiably leave the marker. One open per
 case against a local `http.server` that answers instantly (never the shared
 browser: free port, temp profile, temp cache dir).
+
+The same browser proves `eval --url` over raw CDP: the results, a page of
+another browser context, a tab on an error page, a navigation under way.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import json
 import re
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -47,7 +51,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     """`/pair` → a static page; anything else → 404."""
 
     def do_GET(self) -> None:  # pylint: disable=invalid-name
-        """Answer instantly."""
+        """Answer instantly (`/pair?slow`: after a second)."""
+        if self.path == "/pair?slow":
+            time.sleep(1)
         ok = self.path.split("?")[0] == "/pair"
         self.send_response(200 if ok else 404)
         self.send_header("Content-Type", "text/html")
@@ -125,3 +131,76 @@ def test_open_keeps_fragment(
     port, srv = chromium_and_server
     got = _open_and_read_hash(port, f"http://127.0.0.1:{srv}/pair{suffix}", capsys)
     assert got == want
+
+
+@pytest.fixture
+def eval_url(
+    chromium_and_server: tuple[int, int],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> Iterator[tuple[int, str, Any]]:
+    """The browser on `/pair`; yields (cdp port, server, `eval --url`), which
+    gives (exit code, stdout). Its watchdog would end the test process."""
+    port, srv = chromium_and_server
+    fired: list[float] = []
+    monkeypatch.setattr(browser, "_eval_watchdog_fire", fired.append)
+    assert browser.cmd_open(port, f"http://127.0.0.1:{srv}/pair", new=True) == 0
+    capsys.readouterr()
+
+    def run(url: str, js: str) -> tuple[int, str]:
+        rc = browser.cmd_eval(port, js, url, timeout_s=EVAL_BUDGET_S)
+        return rc, capsys.readouterr().out
+
+    yield port, f"127.0.0.1:{srv}", run
+    assert not fired
+
+
+@pytest.mark.browser
+@pytest.mark.launches_chrome
+@CHROME
+def test_eval_url_results_and_tabs_it_must_not_match(
+    eval_url: tuple[int, str, Any],
+) -> None:
+    """Regression: `eval --url` lost Playwright's result handling, or evaluated
+    in another browser context's page or in an error page."""
+    # pylint: disable-next=import-outside-toplevel
+    from playwright.sync_api import sync_playwright
+
+    port, site, run = eval_url
+    for js, want in (
+        ("({a: 1})", {"a": 1}),
+        ("new Promise(r => setTimeout(() => r([location.pathname]), 50))", ["/pair"]),
+        ("undefined", None),
+    ):
+        rc, out = run(site, js)
+        assert (rc, json.loads(out)) == (0, want)
+    assert run(site, "(() => { const a = {}; a.a = a; return a; })()") == (1, "")
+    with sync_playwright() as pw:
+        other = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}").new_context()
+        other.new_page().goto(f"http://{site}/pair?foreign")
+        assert run("pair?foreign", "1") == (1, "")
+        other.close()
+    # The target list keeps the URL that failed; the tab shows an error page.
+    assert run(site, "(location.assign('http://127.0.0.1:1/dead'), 1)")[0] == 0
+    ws_url = browser._browser_ws_url(port)
+    deadline = time.monotonic() + EVAL_BUDGET_S
+    while not any(
+        "/dead" in t["url"] for t in browser._default_context_pages(ws_url) or []
+    ):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert run("127.0.0.1:1/dead", "1") == (1, "")
+
+
+@pytest.mark.browser
+@pytest.mark.launches_chrome
+@CHROME
+def test_eval_url_during_a_navigation_ends_within_its_budget(
+    eval_url: tuple[int, str, Any],
+) -> None:
+    """Regression: the document an expression runs in goes away with the
+    navigation; the command must say so, not wait for a reply forever."""
+    _port, site, run = eval_url
+    assert run(site, "(setTimeout(() => location.assign('/pair?slow'), 0), 1)")[0] == 0
+    rc, out = run(site, "new Promise(r => setTimeout(() => r('kept'), 3000))")
+    assert (rc, out.strip()) in ((0, '"kept"'), (1, ""))

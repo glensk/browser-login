@@ -189,23 +189,192 @@ def test_a_single_match_is_unchanged_and_silent(monkeypatch, capsys):
     assert capsys.readouterr().err == ""
 
 
-def test_eval_url_with_several_matches_still_exits_0(monkeypatch, capsys):
-    class _EvalPage(_IdPage):
-        def evaluate(self, _js: str) -> str:
-            return self.tid or ""
+# --- eval --url over raw CDP: the same choice without Playwright ------------
 
+
+class _RawCdp:
+    """`_cdp_ws_call` and ``/json/list`` over a list of tabs ``T0``, ``T1``, …"""
+
+    def __init__(self, *urls: str) -> None:
+        self.infos = [
+            {"targetId": f"T{i}", "type": "page", "url": u, "browserContextId": "DEF"}
+            for i, u in enumerate(urls)
+        ]
+        self.shown: dict[str, str] = {}  # tid → document, where not the URL
+        self.reply: object = {"result": {"value": "ok"}}  # or a CdpResult
+        self.evaluated: list[tuple[str, dict]] = []
+
+    def get(self, _port: int, path: str, **_kw) -> object:
+        assert path == "/json/list"
+        return [
+            {"id": t["targetId"], "webSocketDebuggerUrl": f"ws://x/{t['targetId']}"}
+            for t in self.infos
+        ]
+
+    def call(self, ws_url: str, method: str, params: dict, _budget: float):
+        tid = ws_url.rsplit("/", 1)[1]
+        result: object
+        if method == "Target.getTargets":
+            result = {"targetInfos": self.infos}
+        elif method == "Target.getBrowserContexts":
+            result = {"browserContextIds": ["OTHER"]}
+        elif method == "Page.getFrameTree":
+            url = next(t["url"] for t in self.infos if t["targetId"] == tid)
+            result = {"frameTree": {"frame": {"url": self.shown.get(tid, url)}}}
+        else:
+            assert method == "Runtime.evaluate"
+            self.evaluated.append((tid, params))
+            result = self.reply
+        if isinstance(result, browser.CdpResult):
+            return result
+        return browser.CdpResult("ok", opened=True, sent=True, result=result)
+
+
+def _raw_eval(
+    monkeypatch, cdp: _RawCdp, url: str | None, records=None, attached=None
+) -> int:
+    """`eval --url url` against `cdp`; Playwright (`attached`: the tabs it
+    sees) fails the test unless given."""
+
+    def _connect(_port: int):
+        assert attached is not None, "attached Playwright"
+        return _Playwright(), attached
+
+    monkeypatch.setattr(browser, "_connect", _connect)
+    monkeypatch.setattr(browser, "_require_up", lambda _port: "up")
+    monkeypatch.setattr(browser, "_registry_register", lambda *_a: lambda: None)
+    monkeypatch.setattr(browser, "_browser_ws_url", lambda _p: "ws://x/devtools/b/1")
+    monkeypatch.setattr(browser, "_cdp_get", cdp.get)
+    monkeypatch.setattr(browser, "_cdp_ws_call", cdp.call)
+    monkeypatch.setattr(browser, "_tabstate_touch", lambda _tid: None)
+    monkeypatch.setattr(browser, "_touch_page", lambda _page: None)
+    _with_state(monkeypatch, records or {})
+    rc: int = browser.cmd_eval(9222, "location.host", url)
+    return rc
+
+
+class _EvalPage(_IdPage):
+    """A tab as Playwright sees it; evaluating returns its id."""
+
+    def evaluate(self, _js: str) -> str:
+        return f"playwright:{self.tid}"
+
+
+def _attached(*urls: str) -> _Browser:
     br = _Browser([])
-    br.contexts[0].pages = [
-        _EvalPage("https://x.test/a", "T_A"),
-        _EvalPage("https://x.test/b", "T_B"),
-    ]
-    _with_state(monkeypatch, {"T_A": {"created": 1.0}, "T_B": {"created": 2.0}})
-    monkeypatch.setattr(browser, "_connect", lambda port: (_Playwright(), br))
-    monkeypatch.setattr(browser, "_touch_page", lambda page: None)
-    assert browser.cmd_eval(9222, "1", "x.test") == 0
+    br.contexts[0].pages = [_EvalPage(u, f"T{i}") for i, u in enumerate(urls)]
+    return br
+
+
+def test_eval_url_evaluates_in_the_one_matching_tab(monkeypatch, capsys):
+    """Regression: the match skips a foreign owned tab, a page of another
+    browser context, a prerendered page and a worker on the same site."""
+    marker = browser._owned_marker_url("ab" * 16)
+    x = "https://x.test/"
+    cdp = _RawCdp(f"{marker}?x.test", x, x, x, "https://y.test/", x)
+    cdp.infos[1]["browserContextId"] = "OTHER"
+    cdp.infos[2]["subtype"] = "prerender"
+    cdp.infos[3]["type"] = "service_worker"
+    assert _raw_eval(monkeypatch, cdp, "x.test") == 0
     out, err = capsys.readouterr()
-    assert out.strip() == '"T_B"'
-    assert "2 tabs match" in err and "target=T_B" in err
+    assert out.strip() == '"ok"' and err == ""
+    want = {
+        "expression": "(() => (location.host))()",
+        "awaitPromise": True,
+        "returnByValue": True,
+    }
+    assert cdp.evaluated == [("T5", want)]
+
+
+def test_eval_url_with_several_matches_takes_the_recorded_one(monkeypatch, capsys):
+    cdp = _RawCdp("https://x.test/a", "https://x.test/b", "https://x.test/c")
+    records = {"T0": {"created": 1.0}, "T1": {"created": 2.0}}
+    assert _raw_eval(monkeypatch, cdp, "x.test", records) == 0
+    assert [tid for tid, _params in cdp.evaluated] == ["T1"]
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1
+    assert "3 tabs match" in err and "target=T1" in err and "-T <id>" in err
+
+
+@pytest.mark.parametrize("case", ["no record", "other document", "unreadable"])
+def test_eval_url_leaves_an_unclear_choice_to_playwright(monkeypatch, capsys, case):
+    """Regression: a tab is never guessed. The target list names the URL a tab
+    is loading or failed to load; another document may still be in it."""
+    urls = ["https://x.test/a"]
+    if case == "no record":
+        urls.append("https://x.test/b")
+    cdp = _RawCdp(*urls)
+    if case == "other document":
+        cdp.shown["T0"] = "chrome-error://chromewebdata/"
+    if case == "unreadable":
+        monkeypatch.setattr(browser, "_default_context_pages", lambda _ws: None)
+    assert _raw_eval(monkeypatch, cdp, "x.test", attached=_attached(*urls)) == 0
+    assert not cdp.evaluated
+    assert capsys.readouterr().out.strip() == '"playwright:T0"'
+
+
+def test_eval_without_url_attaches(monkeypatch, capsys):
+    cdp = _RawCdp("https://x.test/")
+    assert _raw_eval(monkeypatch, cdp, None, attached=_attached("https://x.test/")) == 0
+    assert not cdp.evaluated
+    assert capsys.readouterr().out.strip() == '"playwright:T0"'
+
+
+@pytest.mark.parametrize(
+    ("reply", "said"),
+    [
+        (
+            {
+                "exceptionDetails": {
+                    "exception": {"description": "TypeError: no\n at x"}
+                }
+            },
+            "❌ eval --url: TypeError: no\n",
+        ),
+        (
+            browser.CdpResult("timeout", opened=True, sent=True),
+            "❌ eval: no result after 60s",
+        ),
+        (
+            browser.CdpResult("ok", opened=True, sent=True, error="context gone"),
+            "❌ eval --url [id T0]: context gone",
+        ),
+    ],
+    ids=["exception", "timeout", "navigated"],
+)
+def test_eval_url_failure_is_exit_1_and_never_repeated(
+    monkeypatch, capsys, reply, said
+):
+    """Regression: once sent, an expression may have written something, so no
+    failure may run it again through Playwright."""
+    cdp = _RawCdp("https://x.test/")
+    cdp.reply = reply
+    assert _raw_eval(monkeypatch, cdp, "x.test") == 1
+    assert len(cdp.evaluated) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and said in err
+
+
+def test_eval_url_silent_tab_is_not_evaluated(monkeypatch, capsys):
+    """Regression: a tab that cannot say which document it shows must not
+    receive the expression late."""
+    cdp = _RawCdp("https://x.test/")
+    silent = browser.CdpResult("timeout", opened=True, sent=True)
+    monkeypatch.setattr(browser, "_cdp_tab_call", lambda *_a: silent)
+    assert _raw_eval(monkeypatch, cdp, "x.test") == 1
+    assert not cdp.evaluated
+    assert "no result after 60s" in capsys.readouterr().err
+
+
+def test_tab_call_repeats_only_a_missed_handshake(monkeypatch):
+    """Regression: a loaded Mac misses the 1 s handshake cap (nothing sent yet:
+    try again); a command that went out is never sent twice."""
+    missed = browser.CdpResult("timeout")
+    sent = browser.CdpResult("timeout", opened=True, sent=True)
+    answers = [missed, missed, sent]
+    monkeypatch.setattr(browser, "_cdp_ws_call", lambda *_a: answers.pop(0))
+    assert browser._cdp_tab_call("ws://x", "M", {}, lambda: 9.0) is sent
+    assert not answers
 
 
 # --- the zero-tab guard -----------------------------------------------------
@@ -319,20 +488,19 @@ def test_tab_hint_leaks_no_byte_of_a_malformed_url():
 
 
 def test_eval_no_match_names_open_tabs_by_origin_only(monkeypatch, capsys):
-    br = _Browser(
-        [
-            "https://user:pw@example.test/reset/SECRET-IN-PATH?code=HIDDEN",
-            "data:text/html,<b>secret-body</b>#frag",
-            "blob:https://example.test/SECRET-IN-PATH",
-            "http://h:99999/",
-            "",
-            "https://app.slack.com/client/T1/C1",
-            "https://app.slack.com/client/T1/C2",
-        ]
+    marker = browser._owned_marker_url("ab" * 16)
+    cdp = _RawCdp(
+        "https://user:pw@example.test/reset/SECRET-IN-PATH?code=HIDDEN",
+        "data:text/html,<b>secret-body</b>#frag",
+        "blob:https://example.test/SECRET-IN-PATH",
+        "http://h:99999/",
+        "",
+        "https://app.slack.com/client/T1/C1",
+        "https://app.slack.com/client/T1/C2",
+        marker,
     )
-    monkeypatch.setattr(browser, "_connect", lambda port: (_Playwright(), br))
-    rc = browser.cmd_eval(9222, "1", "epflch.sharepoint.com")  # no traceback
-    assert rc == 1
+    assert _raw_eval(monkeypatch, cdp, "epflch.sharepoint.com") == 1
+    assert not cdp.evaluated
     out, err = capsys.readouterr()
     assert out == ""
     for secret in _SECRETS:
@@ -341,7 +509,7 @@ def test_eval_no_match_names_open_tabs_by_origin_only(monkeypatch, capsys):
     assert "No tab matching 'epflch.sharepoint.com' — nothing evaluated." in err
     assert err.rstrip("\n").endswith(
         "Open tabs: https://example.test, data:…, blob:…, <unparseable url>, "
-        "(empty), https://app.slack.com ×2"
+        f"(empty), https://app.slack.com ×2, {browser._tab_hint(marker)}"
     )
 
 
@@ -355,10 +523,7 @@ def test_eval_no_match_dedups_before_capping(monkeypatch, capsys):
     urls.insert(1, f"{origins[0]}/dup?t=SECRET")
     urls.append(f"{origins[8]}/dup?t=SECRET")
     assert len(urls) == 12 and len({browser._tab_hint(u) for u in urls}) == 10
-    monkeypatch.setattr(
-        browser, "_connect", lambda port: (_Playwright(), _Browser(urls))
-    )
-    assert browser.cmd_eval(9222, "1", "nothing.test") == 1
+    assert _raw_eval(monkeypatch, _RawCdp(*urls), "nothing.test") == 1
     err = capsys.readouterr().err
     assert "SECRET" not in err and "/p/" not in err
     listed = err.split("Open tabs: ", 1)[1].rstrip("\n")
