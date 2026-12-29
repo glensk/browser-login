@@ -93,7 +93,8 @@ browser.py open -r https://…  # --reuse: navigate an existing same-URL tab ins
 browser.py open -N https://…  # --new: the default, explicitly (tools pass it)
 browser.py eval -T <id> 'location.host'  # --target: eval in exactly that tab over raw CDP;
                               #   exit 1 if it is gone; JSON-serialisable results only
-                              #   (returnByValue — undefined prints null)
+                              #   (returnByValue — undefined prints null); a page that is
+                              #   still loading can use up the 60 s default of -t/--timeout
 browser.py close -i <id>…     # close the tab(s) you opened (lease, re-check, never the last tab)
 browser.py close [-n] URL…    # manual cleanup of leftover tabs by exact URL (query/fragment and
                               #   trailing slash ignored; http(s) only); -n = dry run;

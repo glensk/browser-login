@@ -1025,9 +1025,13 @@ def test_open_new_navigate_failure_closes_the_tab(fake, cache, capsys):
     assert tid in fake.closed and set(fake.targets) == {"EXIST001"}
 
 
-def test_eval_target_hits_named_target(fake, cache, capsys):
+@pytest.mark.parametrize("refused", [False, True], ids=["wake", "wake-refused"])
+def test_eval_target_hits_named_target(fake, cache, capsys, refused):
+    """Regression: the expression ran in another tab, or not at all because the
+    browser refused the command that wakes a frozen tab."""
     fake.add("TAB00001", "https://a.example/", "a").eval_value = "from-A"
     fake.add("TAB00002", "https://b.example/", "b").eval_value = {"k": "from-B"}
+    fake.targets["TAB00002"].focus_refused = refused
     rc = browser.cmd_eval(
         fake.port, "location.host", None, timeout_s=5, target="TAB00002"
     )
@@ -1035,8 +1039,11 @@ def test_eval_target_hits_named_target(fake, cache, capsys):
     assert rc == 0
     assert json.loads(out) == {"k": "from-B"}
     sent = fake.targets["TAB00002"].received
-    assert [m["method"] for m in sent] == ["Runtime.evaluate"]
-    assert sent[0]["params"] == {
+    assert [m["method"] for m in sent] == [
+        "Emulation.setFocusEmulationEnabled",
+        "Runtime.evaluate",
+    ]
+    assert sent[1]["params"] == {
         "expression": "(() => (location.host))()",
         "awaitPromise": True,
         "returnByValue": True,

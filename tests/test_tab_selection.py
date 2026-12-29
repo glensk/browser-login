@@ -211,7 +211,7 @@ class _RawCdp:
             for t in self.infos
         ]
 
-    def call(self, ws_url: str, method: str, params: dict, _budget: float):
+    def call(self, ws_url: str, method: str, params: dict, _budget: float, _first=()):
         tid = ws_url.rsplit("/", 1)[1]
         result: object
         if method == "Target.getTargets":

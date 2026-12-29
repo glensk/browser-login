@@ -41,6 +41,7 @@ class FakeTarget:
     eval_value: object = 1
     eval_exception: str | None = None
     received: list = field(default_factory=list)
+    focus_refused: bool = False  # Emulation.setFocusEmulationEnabled → error
     # CDP target type (page | iframe | service_worker …) and the target that
     # opened it (``openerId`` in ``Target.getTargets``; tp#845 popups).
     type: str = "page"
@@ -250,6 +251,13 @@ class FakeCdp:
                     frame = {"id": target.tid, "url": target.committed or target.url}
                     reply = {"id": msg["id"], "result": {"frameTree": {"frame": frame}}}
                     conn.send(json.dumps(reply))
+                elif (
+                    mode == "ok"
+                    and msg.get("method") == "Emulation.setFocusEmulationEnabled"
+                ):
+                    refusal = {"error": {"code": -32601, "message": "not found"}}
+                    answer = refusal if target.focus_refused else {"result": {}}
+                    conn.send(json.dumps({"id": msg["id"], **answer}))
                 elif mode == "ok":
                     conn.send(
                         json.dumps({"id": msg["id"], "result": self._eval(target)})

@@ -7,7 +7,8 @@ case against a local `http.server` that answers instantly (never the shared
 browser: free port, temp profile, temp cache dir).
 
 The same browser proves `eval --url` over raw CDP: the results, a page of
-another browser context, a tab on an error page, a navigation under way.
+another browser context, a tab on an error page, a navigation under way, a
+frozen tab.
 """
 
 from __future__ import annotations
@@ -35,6 +36,10 @@ browser = load_script("bin/browser_impl.py", "openfragchromium_browser")
 CDP_START_S = 60  # the disposable Chromium's DevTools port answers (load-tolerant)
 EVAL_BUDGET_S = 20.0
 CHROME = chrome_mark()
+READY_JS = (
+    "new Promise(r => document.readyState === 'complete' ? r(1)"
+    " : addEventListener('load', () => r(1)))"
+)
 
 # Deliberately no history.replaceState: the real hub's /pair rewrites its own
 # hash on mount, which would hide the fragment this test reads back.
@@ -204,3 +209,54 @@ def test_eval_url_during_a_navigation_ends_within_its_budget(
     assert run(site, "(setTimeout(() => location.assign('/pair?slow'), 0), 1)")[0] == 0
     rc, out = run(site, "new Promise(r => setTimeout(() => r('kept'), 3000))")
     assert (rc, out.strip()) in ((0, '"kept"'), (1, ""))
+
+
+@pytest.mark.browser
+@pytest.mark.launches_chrome
+@CHROME
+def test_eval_wakes_a_frozen_tab_and_raises_nothing(
+    eval_url: tuple[int, str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regression: in a frozen tab a timer or a request never settled (the
+    Playwright attach used to wake it); waking it must not take the focus from
+    the front tab nor keep the emulated focus after the connection."""
+    port, site, run = eval_url
+    ws_url = browser._browser_ws_url(port)
+    base = f"{ws_url.rsplit('/devtools/', 1)[0]}/devtools/page/"
+
+    def plain(tid: str, method: str, **params: Any) -> Any:
+        """One command on its own connection, without the wake-up."""
+        res = browser._cdp_ws_call(base + tid, method, params, EVAL_BUDGET_S)
+        assert res.status == "ok" and not res.error, res
+        return res.result.get("result", {}).get("value")
+
+    def look(tid: str) -> Any:
+        js = "[document.visibilityState, document.hasFocus(), window.seen]"
+        return plain(tid, "Runtime.evaluate", expression=js, returnByValue=True)
+
+    pages = browser._default_context_pages(ws_url)
+    front = next(t["targetId"] for t in pages if site not in t["url"])
+    plain(front, "Page.bringToFront")
+    new = {"url": f"http://{site}/pair?frozen", "background": True}
+    tab = browser._cdp_ws_call(ws_url, "Target.createTarget", new).result["targetId"]
+    assert run("pair?frozen", READY_JS)[0] == 0
+    watch = (
+        "window.seen = []; for (const t of ['blur', 'focus', 'visibilitychange'])"
+        " addEventListener(t, () => seen.push(t), true)"
+    )
+    plain(front, "Runtime.evaluate", expression=watch)
+    before = look(front), look(tab)
+    assert before[0][:2] == ["visible", True] and before[1][:2] == ["hidden", False]
+    for js, want in (
+        ("new Promise(r => setTimeout(() => r('fired'), 50))", "fired"),
+        ("fetch('/pair').then(r => r.status)", 200),
+    ):
+        for by_id in (False, True):
+            plain(tab, "Page.setWebLifecycleState", state="frozen")
+            if by_id:
+                rc = browser._eval_target_raw(port, tab, js, EVAL_BUDGET_S)
+                out = capsys.readouterr().out
+            else:
+                rc, out = run("pair?frozen", js)
+            assert (rc, json.loads(out or "null")) == (0, want)
+    assert (look(front), look(tab)) == before

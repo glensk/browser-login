@@ -247,7 +247,11 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   nothing was sent: the lists are unreadable, several tabs match without an
   `open` record, or the tab's committed document (`Page.getFrameTree`) is not
   the listed URL — `Target.getTargets` names a URL still loading, or one that
-  failed, while another document is in the tab. A target without a `browserContextId` (a zombie service worker of a
+  failed, while another document is in the tab. Both `eval` modes send
+  `Emulation.setFocusEmulationEnabled` first on the same websocket (`EVAL_WAKE`),
+  as a Playwright attach does: a frozen tab wakes, no tab or window is raised, a
+  refusal is ignored. A page that is still loading can use up the whole 60 s
+  default of `eval` (its main thread is busy). A target without a `browserContextId` (a zombie service worker of a
   disposed context) kills Playwright's driver on attach: `_connect` checks
   `Target.getTargets` first and then attaches through `_CdpAttachRelay`
   (127.0.0.1, hides only that browser-level `Target.attachedToTarget` and

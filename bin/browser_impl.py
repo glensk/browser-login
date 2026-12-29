@@ -2071,9 +2071,16 @@ class CdpResult:
 
 
 def _cdp_ws_call(
-    ws_url: str, method: str, params: dict | None = None, budget_s: float = 5.0
+    ws_url: str,
+    method: str,
+    params: dict | None = None,
+    budget_s: float = 5.0,
+    first: Sequence[tuple[str, dict]] = (),
 ) -> CdpResult:
     """Send ONE CDP command over its own websocket; wait for the reply by id.
+
+    `first`: commands sent just before it on the same websocket, for a state
+    that ends with the connection. Their replies, refusals too, are ignored.
 
     One monotonic deadline covers the whole call — connect, handshake, reply
     and close. Events (messages without our id) are ignored and never extend
@@ -2104,7 +2111,7 @@ def _cdp_ws_call(
             origin=None,
         ) as ws:
             out.opened = True
-            _cdp_ws_exchange(ws, method, params, left, out)
+            _cdp_ws_exchange(ws, [*first, (method, params or {})], left, out)
             # The closing handshake gets only what is left of the budget.
             ws.close_timeout = max(0.01, min(CDP_WS_CLOSE_TIMEOUT_S, left()))
     except Exception as exc:  # pylint: disable=broad-exception-caught
@@ -2121,15 +2128,16 @@ def _cdp_ws_call(
 
 def _cdp_ws_exchange(
     ws: Any,
-    method: str,
-    params: dict | None,
+    commands: list[tuple[str, dict]],
     left: Callable[[], float],
     out: CdpResult,
 ) -> None:
-    """Send one command on the open `ws`; fill `out` from the reply with our id."""
-    msg_id = 1
+    """Send `commands` on the open `ws`; fill `out` from the LAST one's reply."""
+    msg_id = len(commands)
+    method = commands[-1][0]
     try:
-        ws.send(json.dumps({"id": msg_id, "method": method, "params": params or {}}))
+        for n, (name, params) in enumerate(commands, 1):
+            ws.send(json.dumps({"id": n, "method": name, "params": params}))
         out.sent = True
         while True:
             remaining = left()
@@ -7311,6 +7319,10 @@ def _open_background_tab(port: int, browser, url: str) -> dict:
 NEWEST_OPENED_HOW = "the one `open` created last"
 #: `_match_target_raw`: the cap of each read of the browser's own target list.
 EVAL_MATCH_BUDGET_S = 5.0
+#: Sent before an `eval` expression, as a Playwright attach does: a frozen tab
+#: resumes, else its timers and requests never settle. It raises no tab or
+#: window; the emulated focus ends with the connection (the tab stays awake).
+EVAL_WAKE = (("Emulation.setFocusEmulationEnabled", {"enabled": True}),)
 
 
 def _warn_several_matches(url_substr: str, count: int, tid: str | None, how: str):
@@ -7347,14 +7359,18 @@ def _fail_no_match(url_substr: str | None, urls: Iterable[str]) -> int:
 
 
 def _cdp_tab_call(
-    ws_url: str, method: str, params: dict, left: Callable[[], float]
+    ws_url: str,
+    method: str,
+    params: dict,
+    left: Callable[[], float],
+    first: Sequence[tuple[str, dict]] = (),
 ) -> CdpResult:
     """`_cdp_ws_call` on a tab's websocket until `left()` runs out.
 
     A loaded Mac can miss the one-second handshake cap: it is tried again,
     which repeats nothing, because the command goes out only after it."""
     while True:
-        res = _cdp_ws_call(ws_url, method, params, left())
+        res = _cdp_ws_call(ws_url, method, params, left(), first)
         if res.opened or res.status != "timeout" or left() <= 0:
             return res
 
@@ -7774,10 +7790,10 @@ def _eval_target_raw(
     names the mode in the ❌ lines); the caller registers. Finds `tid` in
     ``/json/list`` and sends ONE ``Runtime.evaluate`` with ``awaitPromise`` and
     ``returnByValue`` under what is left of `budget_s`, the expression wrapped
-    in a function call as Playwright does. A JS exception, a missing target or
-    a timeout is a ❌ line and exit 1. ``undefined`` prints ``null``; a value
-    JSON cannot hold (NaN, Infinity, -0, a BigInt) prints as its JS spelling in
-    a string.
+    in a function call as Playwright does, after `EVAL_WAKE`. A JS exception, a
+    missing target or a timeout is a ❌ line and exit 1. ``undefined`` prints
+    ``null``; a value JSON cannot hold (NaN, Infinity, -0, a BigInt) prints as
+    its JS spelling in a string.
     """
     deadline = time.monotonic() + budget_s
 
@@ -7805,6 +7821,7 @@ def _eval_target_raw(
             "returnByValue": True,
         },
         left,
+        EVAL_WAKE,
     )
     if res.status == "timeout":
         return _fail(_eval_timeout_line(budget_s))
