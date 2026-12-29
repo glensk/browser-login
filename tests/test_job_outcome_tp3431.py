@@ -377,7 +377,7 @@ def test_snapshot_broker_down_is_error(
 def test_access_sweep_nothing_up_is_noop(
     outcome: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sweep_cli, "nothing_runs", lambda env: True)
+    monkeypatch.setattr(sweep_cli.fast, "running", lambda env: [])
     assert sweep_cli.main(["-A", "-q", "-S"]) == 0
     assert _line(outcome) == "noop no Access cookie (no shared browser up)"
 

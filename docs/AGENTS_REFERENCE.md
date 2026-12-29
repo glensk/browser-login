@@ -721,7 +721,11 @@ framework. It is a **provider**: other repos depend on it, not the reverse. See
   fine. Agent navigation (Playwright MCP, `open`, `eval`, any CDP client)
   is covered by the periodic sweep (tp#1468): `browser.py sweep-access -A -q
   -S` every 60 s (LaunchAgent `com.albert.browser-access-sweep`, via
-  `bin/access_sweep.py`: one process, Playwright never imported, tp#1963), raw CDP
+  `bin/access_sweep.py`: one process, Playwright never imported, tp#1963; a clean
+  pass is proven and recorded by `bin/access_sweep_fast.py` without
+  `browser_impl.py`, any doubt runs the full sweep. A change to the sweep's
+  registration, state files, port table or team-domain rule goes into both;
+  `tests/test_access_sweep_fast.py` compares them), raw CDP
   only, state in `<cache>/access-sweep.json`, read by `doctor`. Keep it
   attach-free (no Playwright, no `Target.*`/`Page.*`), journal-quiet on a
   clean pass and value-free on every sink; an injection never falls back

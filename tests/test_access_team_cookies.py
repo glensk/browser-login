@@ -18,6 +18,7 @@ import contextlib
 import importlib.util
 import json
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -796,7 +797,6 @@ def test_cdp_sweep_endpoint_lookup_is_inside_the_budget() -> None:
     sweep budget (no bare `_is_up` with its own 2 s timeout) and is
     ``failed``; nothing listening is ``down``."""
     import socket  # pylint: disable=import-outside-toplevel
-    import time  # pylint: disable=import-outside-toplevel
 
     with socket.socket() as stall:
         stall.bind(("127.0.0.1", 0))
@@ -1232,7 +1232,7 @@ def _load_access_sweep() -> Any:
 
 def test_access_sweep_entry_ports_and_argv() -> None:
     entry = _load_access_sweep()
-    assert entry.INSTANCE_PORTS == browser.INSTANCE_PORTS
+    assert entry.fast.INSTANCE_PORTS == browser.INSTANCE_PORTS
     args = entry.parse_args(["-A", "-q", "-S"])
     assert entry.forward_argv(args) == ["sweep-access", "-A", "-q", "-S"]
     assert entry.forward_argv(entry.parse_args(["-n"])) == ["sweep-access", "-n"]
@@ -1244,22 +1244,24 @@ def test_access_sweep_entry_exits_early_only_when_nothing_listens(
     import socket  # pylint: disable=import-outside-toplevel
 
     entry = _load_access_sweep()
+    fast = entry.fast
     with socket.socket() as s:  # a port nobody listens on
         s.bind(("127.0.0.1", 0))
         free = s.getsockname()[1]
-    assert entry.port_down(free)
+    assert fast.port_down(free)
     with socket.socket() as srv:
         srv.bind(("127.0.0.1", 0))
         srv.listen(1)
-        assert not entry.port_down(srv.getsockname()[1])
-    monkeypatch.setattr(entry, "port_down", lambda _p, *_a: True)
-    assert entry.nothing_runs({})
-    for pin in entry.PIN_ENVS:  # a pinned run always goes to browser.py
-        assert not entry.nothing_runs({pin: "x"})
-    monkeypatch.setattr(entry, "port_down", lambda p, *_a: p != 9224)
-    assert not entry.nothing_runs({})
-    monkeypatch.setattr(entry, "nothing_runs", lambda _e: True)
-    assert entry.main(["-A", "-q", "-S"]) == 0  # never imports browser.py
+        assert not fast.port_down(srv.getsockname()[1])
+    monkeypatch.setattr(fast, "port_down", lambda _p, *_a: True)
+    assert fast.running({}) == []
+    for pin in fast.PIN_ENVS:  # a pinned run always goes to browser.py
+        assert fast.running({pin: "x"}) is None
+    monkeypatch.setattr(fast, "port_down", lambda p, *_a: p != 9224)
+    assert fast.running({}) == ["admin"]
+    monkeypatch.setattr(fast, "running", lambda _e: [])
+    for argv in (["-A", "-q", "-S"], ["-A"]):
+        assert entry.main(argv) == 0  # never imports browser.py
 
 
 def test_access_sweep_entry_help_exits_zero() -> None:
@@ -1679,9 +1681,13 @@ def test_real_chromium_keeps_only_the_app_cookie(tmp_path: Path) -> None:
             assert not _team_jar(cdp) and _app_jar(cdp) == want
             cdp.send("Storage.setCookies", {"cookies": team_cookies})  # again
             assert chips_label in _team_jar(cdp)
+            fast = _load_access_sweep().fast  # the every-minute clean pass
+            path = fast.browser_path(port, time.monotonic() + 5)
+            assert not fast.jar_clean(port, path, time.monotonic() + 5)
             sweep = browser._access_team_sweep_cdp(port, "integration (cdp)")
             assert sweep.status == "ok" and len(sweep.dropped) == 4, sweep
             assert not _team_jar(cdp) and _app_jar(cdp) == want
+            assert fast.jar_clean(port, path, time.monotonic() + 5)
         finally:
             if attached is not None:
                 with contextlib.suppress(Exception):

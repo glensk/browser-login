@@ -1793,7 +1793,10 @@ the `himalaya` helpers. The CDP endpoint is always `http://127.0.0.1:<port>` (ne
   running instance concurrently (each bounded, never starting a browser,
   never attaching Playwright). Since tp#1963 the LaunchAgent calls
   `bin/access_sweep.py -A -q -S`: it exits at once when no instance's CDP
-  port listens, else runs `sweep-access` in one process (each instance's
+  port listens. When every running browser provably holds no team cookie,
+  `bin/access_sweep_fast.py` records that clean pass itself (registered
+  under the client gate, the jar read twice, no code that deletes); in
+  every other case it runs `sweep-access` in one process (each instance's
   pass a thread in its own copy of the module; no Playwright import, no
   child interpreter). It stands down (exit 75; 0 under `-S`) while
   a guided login owns the browser — that login sweeps at its own end, and
