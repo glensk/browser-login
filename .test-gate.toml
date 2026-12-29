@@ -1,8 +1,15 @@
 # Commit test gate, run by the global git pre-commit hook (every `git commit`
 # and `ai.py push`) against the candidate tree. Runner and schema: ai-git's
-# `bin/test-gate.py -h`. One cheap gate only: the test suite is not run here.
+# `bin/test-gate.py -h`. Only cheap gates: the test suite is not run here.
 version = 1
-snapshot = ["bin", "scripts"]
+snapshot = ["bin", "broker", "scripts", "tests", "*.py", "pyproject.toml"]
+
+# The project venv: of this checkout, or of the main one for a linked worktree in
+# .worktrees.noindex/<name>.
+[python]
+candidates = [".venv/bin/python", "../../.venv/bin/python"]
+imports = ["pytest", "websockets", "requests"]
+hint = "uv sync"
 
 [[gate]]
 name = "browser-launcher"
@@ -13,3 +20,19 @@ name = "browser-launcher"
 paths = ["*"]
 run = ["python3", "scripts/check_launcher.py"]
 timeout_s = 30
+
+[[gate]]
+name = "access-sweep-short-pass"
+# bin/access_sweep_fast.py holds copies of rules from bin/browser_impl.py (ports,
+# files, what counts as a clean pass). Only this test notices when the two drift
+# apart: the short pass would then report "clean" where the full sweep would not.
+# About 3 s alone; fake browsers only, no Chromium.
+paths = [
+    "bin/access_sweep.py",
+    "bin/access_sweep_fast.py",
+    "bin/browser_impl.py",
+    "tests/test_access_sweep_fast.py",
+]
+run = ["${PYTHON}", "-m", "pytest", "-q", "tests/test_access_sweep_fast.py"]
+timeout_s = 120
+expect_s = 3
