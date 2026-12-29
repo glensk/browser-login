@@ -104,6 +104,8 @@ DEFAULT_MAX_MB = 20.0
 STD_LOG_CAP_BYTES = 5 * 1024 * 1024
 STD_LOG_CHECK_S = 600.0
 ERROR_REPEAT_S = 600.0
+# Longest single wait of the run loop; the poll timer normally ends it much earlier.
+MAX_TURN_S = 3.0
 EXE_CACHE_MAX = 512
 # browser.py's INSTANCE_PORTS: default, private, and the WS5 admin / alt.
 RESERVED_CDP_PORTS = frozenset({9222, 9223, 9224, 9225})
@@ -905,11 +907,10 @@ class ObjC:
 
     appkit: Any
     quartz: Any
-    apphelper: Any
     objc: Any
 
 
-PYOBJC_MODULES = ("AppKit", "Quartz", "PyObjCTools.AppHelper", "objc")
+PYOBJC_MODULES = ("AppKit", "Quartz", "objc")
 
 
 def bootstrap_venv() -> None:
@@ -941,7 +942,6 @@ def load_pyobjc() -> ObjC:
         return ObjC(
             appkit=importlib.import_module("AppKit"),
             quartz=importlib.import_module("Quartz"),
-            apphelper=importlib.import_module("PyObjCTools.AppHelper"),
             objc=importlib.import_module("objc"),
         )
     except ImportError as exc:
@@ -1019,6 +1019,7 @@ class Watcher:  # pylint: disable=too-many-instance-attributes
         self.records: list[dict[str, Any]] = []
         self.cond = threading.Condition()
         self.stop_requested = threading.Event()
+        self.stopped = False  # set by a tick that saw stop_requested
         self.main_queue: queue.Queue[Callable[[], None]] = queue.Queue()
 
     # -- recording -----------------------------------------------------------
@@ -1209,7 +1210,7 @@ class Watcher:  # pylint: disable=too-many-instance-attributes
         if self.opts.deadline is not None and now >= self.opts.deadline:
             self.stop_requested.set()
         if self.stop_requested.is_set():
-            self.mods.apphelper.stopEventLoop()
+            self.stopped = True
 
     def start(self) -> None:
         """Baseline: frontmost app and every window, recorded as one `start` event."""
@@ -1245,6 +1246,11 @@ def bridge_class(objc_mods: ObjC) -> Any:
         return _BRIDGE_CLASS
     ns_object = objc_mods.appkit.NSObject
     user_info_key = objc_mods.appkit.NSWorkspaceApplicationKey
+    quartz = objc_mods.quartz
+
+    def end_turn() -> None:
+        """Make the current `runMode:beforeDate:` return (see `turn_until_stopped`)."""
+        quartz.CFRunLoopStop(quartz.CFRunLoopGetCurrent())
 
     class FocusWatchBridge(ns_object):  # type: ignore[misc,valid-type]
         """Forwards Cocoa callbacks to `self.watcher` (never raises into the run loop)."""
@@ -1265,9 +1271,28 @@ def bridge_class(objc_mods: ObjC) -> Any:
                 self.watcher.tick()
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 self.watcher.reporter.report(f"tick: {exc}")
+            finally:
+                end_turn()
 
     _BRIDGE_CLASS = FocusWatchBridge
     return _BRIDGE_CLASS
+
+
+def turn_until_stopped(watcher: Watcher) -> None:
+    """Turn the run loop, one turn per poll tick, until a tick saw the stop request.
+
+    Not AppHelper.runConsoleEventLoop: that waits only until the timer's fire
+    date, but macOS may fire a timer late (coalescing, throttling). From that
+    date on every wait returns at once and the loop spins until the timer
+    fires, hundreds of turns a second. Here a turn waits for the timer itself:
+    the tick ends it (`end_turn`), as does any other input source.
+    """
+    appkit = watcher.mods.appkit
+    loop = appkit.NSRunLoop.currentRunLoop()
+    while not watcher.stopped:
+        with watcher.mods.objc.autorelease_pool():
+            until = appkit.NSDate.dateWithTimeIntervalSinceNow_(MAX_TURN_S)
+            loop.runMode_beforeDate_(appkit.NSDefaultRunLoopMode, until)
 
 
 def run_loop(watcher: Watcher) -> None:
@@ -1295,7 +1320,7 @@ def run_loop(watcher: Watcher) -> None:
     signal.signal(signal.SIGINT, request_stop)
     watcher.start()
     try:
-        watcher.mods.apphelper.runConsoleEventLoop(installInterrupt=False)
+        turn_until_stopped(watcher)
     finally:
         timer.invalidate()
         center.removeObserver_(bridge)

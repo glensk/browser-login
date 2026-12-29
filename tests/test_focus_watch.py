@@ -11,11 +11,13 @@ Run: uv run --no-sync pytest -q tests/test_focus_watch.py
 from __future__ import annotations
 
 # pylint: disable=missing-function-docstring,import-error,redefined-outer-name
+import contextlib
 import importlib.util
 import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -632,7 +634,7 @@ def fake_watcher(tmp_path, quartz, front):
             "NSScreen": type("NSS", (), {"screens": lambda: []}),
         },
     )
-    mods = fw.ObjC(appkit=appkit, quartz=quartz, apphelper=None, objc=None)
+    mods = fw.ObjC(appkit=appkit, quartz=quartz, objc=None)
     log = fw.JsonlLog(tmp_path / "f.jsonl", 1_000_000)
     watcher = fw.Watcher(log, mods, fw.WatchOptions(keep_records=True))
     watcher.start()
@@ -662,6 +664,46 @@ def test_z_order_change_alone_is_still_diffed(tmp_path):
     watcher.poll_windows()
     raises = [r for r in watcher.records if r["event"] == "window_raise"]
     assert [r["window"] for r in raises] == [4]
+
+
+class LateTimerLoop:  # pylint: disable=invalid-name
+    """A run loop on a fake clock whose 200 ms poll timer always fires 50 ms late."""
+
+    def __init__(self, tick):
+        self.tick, self.now, self.turns = tick, 0.0, 0
+
+    def runMode_beforeDate_(self, _mode, until):
+        self.turns += 1
+        assert self.turns < 50, "the loop spins"
+        fires = (int(self.now / 0.25) + 1) * 0.25
+        self.now = min(until, fires)
+        if until >= fires:
+            self.tick()
+
+
+def test_a_late_timer_does_not_make_the_run_loop_spin(tmp_path):
+    """The loop once waited only until the timer's fire date and then turned
+    hundreds of times a second until macOS fired the timer."""
+    watcher = fake_watcher(tmp_path, FakeQuartz([]), [FakeApp(10, "iTerm2")])
+    ticks = []
+
+    def tick():
+        ticks.append(loop.now)
+        if len(ticks) == 5:
+            watcher.stop_requested.set()
+        watcher.tick()
+
+    loop = LateTimerLoop(tick)
+    appkit = watcher.mods.appkit
+    appkit.NSRunLoop = SimpleNamespace(currentRunLoop=lambda: loop)
+    appkit.NSDefaultRunLoopMode = "default"
+    appkit.NSDate = SimpleNamespace(
+        dateWithTimeIntervalSinceNow_=lambda seconds: loop.now + seconds
+    )
+    watcher.mods.objc = SimpleNamespace(autorelease_pool=contextlib.nullcontext)
+    fw.turn_until_stopped(watcher)
+    assert ticks == [0.25, 0.5, 0.75, 1.0, 1.25]
+    assert loop.turns == len(ticks)
 
 
 def test_unchanged_frontmost_pid_reads_nothing_else(tmp_path):
