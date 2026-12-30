@@ -6,18 +6,24 @@ LaunchAgent's call on equal fake browsers (a real loopback HTTP + websocket
 server, no Chromium) and compares what is left behind: the cookies, the CDP
 writes, the state files, the outcome report, the output and the exit code.
 
+The last tests cover the line stamps of `access_sweep.py` itself, on a copy
+of the script beside fake modules.
+
 Run: uv run --no-sync pytest tests/test_access_sweep_fast.py
 """
 
 from __future__ import annotations
 
 # pylint: disable=import-error,redefined-outer-name,protected-access
+import calendar
 import contextlib
 import fcntl
+import io
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -384,3 +390,119 @@ def test_every_team_domain_is_a_doubt(programs: Env, tmp_path: Path) -> None:
                 if access_team.is_team_host(domain):
                     assert not programs.entry.fast.no_team_cookie([{"domain": domain}])
     access_team._CACHE.clear()
+
+
+STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d ")
+FAKE_FAST = """import os
+def running(env):
+    return ["x"]
+def clean_pass(up):
+    if os.environ["CASE"] == "clean pass crashes":
+        raise ValueError("boom")
+    return False
+"""
+FAKE_IMPL = """import sys
+def main():
+    print("out one")
+    print("err two", file=sys.stderr)
+    print()
+    print("a\\rb")
+    sys.stdout.write("no newline")
+    raise ValueError("boom")
+"""
+#: What the fake sweep prints before its traceback.
+PRINTED = ["out one", "err two", "", "a\rb"]
+
+
+def _script_copy(tmp_path: Path) -> Path:
+    """`access_sweep.py` beside fakes: never the real sweep, which would reach
+    the running browsers."""
+    repo = Path(__file__).resolve().parent.parent
+    (tmp_path / "bin").mkdir()
+    shutil.copy(repo / "job_outcome.py", tmp_path)
+    shutil.copy(repo / "bin" / "access_sweep.py", tmp_path / "bin")
+    (tmp_path / "bin" / "access_sweep_fast.py").write_text(FAKE_FAST)
+    (tmp_path / "bin" / "browser_impl.py").write_text(FAKE_IMPL)
+    return tmp_path / "bin" / "access_sweep.py"
+
+
+def _logged(tmp_path: Path, argv: list[str], **extra: str) -> list[str]:
+    """The lines a child leaves in one appended file that takes both streams,
+    as under launchd."""
+    drop = ("PYTHONUNBUFFERED", "PYTHONPATH", "JOB_OUTCOME_FILE")
+    drop += ("AGENT_LOGIN_STAMP_LINES",)
+    env = {k: v for k, v in os.environ.items() if k not in drop}
+    log = tmp_path / "log"
+    log.unlink(missing_ok=True)
+    with log.open("ab") as fh:
+        rc = subprocess.run(
+            [sys.executable, *argv],
+            stdout=fh,
+            stderr=fh,
+            env={**env, **extra},
+            check=False,
+            timeout=30,
+        ).returncode
+    text = log.read_bytes().decode()
+    assert rc == (0 if argv[0] == "-c" else 1), text
+    return text.split("\n")
+
+
+@pytest.mark.parametrize("case", ["sweep crashes", "clean pass crashes"])
+def test_the_script_stamps_every_line_it_prints(tmp_path: Path, case: str) -> None:
+    """Regression: without log-ts.py in front, every line needs its own single
+    stamp and its place between the two streams, a traceback included."""
+    argv = [str(_script_copy(tmp_path)), *CALL]
+    *lines, end = _logged(tmp_path, argv, CASE=case, AGENT_LOGIN_STAMP_LINES="1")
+    assert end == "" and all(STAMP.match(line) for line in lines), lines
+    bare = [STAMP.sub("", line) for line in lines]
+    assert not any(STAMP.match(line) for line in bare), lines
+    printed = PRINTED if case == "sweep crashes" else []
+    tail = ["no newline"] if printed else []
+    assert bare[: len(printed)] == printed
+    assert bare[len(printed)] == "Traceback (most recent call last):"
+    assert bare[len(bare) - len(tail) - 1 :] == ["ValueError: boom", *tail]
+
+
+def test_stamps_follow_the_summer_time_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: the offset is read when a line is finished, not when the
+    stream is made or the line begun."""
+    entry = load_script("access_sweep_stamp_test", "bin/access_sweep.py")
+    last_summer_second = calendar.timegm((2026, 10, 25, 0, 59, 59))
+    clock = [float(last_summer_second)]
+    real = io.StringIO()
+    try:
+        with monkeypatch.context() as mp:
+            mp.setenv("TZ", "Europe/Zurich")
+            time.tzset()
+            mp.setattr(time, "time", lambda: clock[0])
+            stream = entry.StampedLines(real)
+            stream.write("before\nhalf")
+            clock[0] += 1
+            stream.write(" done\n")
+    finally:
+        time.tzset()
+    assert real.getvalue() == (
+        "2026-10-25T02:59:59+02:00 before\n2026-10-25T02:00:00+01:00 half done\n"
+    )
+
+
+def test_without_the_variable_or_on_import_the_streams_stay(tmp_path: Path) -> None:
+    """Regression: a job that log-ts.py stamps, and a module that imports the
+    script, must get no second stamp and keep their streams."""
+    script = _script_copy(tmp_path)
+    lines = _logged(tmp_path, [str(script), *CALL], CASE="sweep crashes")
+    assert not any(STAMP.match(line) for line in lines), lines
+    # Python's own buffering: stderr at once, stdout just before the traceback.
+    head = ["err two", "out one", "", "a\rb"]
+    head += ["no newlineTraceback (most recent call last):"]
+    assert lines[:5] == head, lines
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); was = sys.stdout, sys.stderr\n"
+        "import access_sweep\n"
+        "print((sys.stdout, sys.stderr) == was)"
+    )
+    argv = ["-c", code, str(script.parent)]
+    assert _logged(tmp_path, argv, AGENT_LOGIN_STAMP_LINES="1") == ["True", ""]

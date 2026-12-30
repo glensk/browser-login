@@ -10,25 +10,76 @@ browser_impl.py as a module (its cached bytecode, instead of compiling the whole
 file as a script every run) and runs ``browser.py sweep-access ARGS`` in this
 process: same sweep, same state file, same exit codes. Only that sweep deletes
 cookies.
+
+With ``AGENT_LOGIN_STAMP_LINES=1`` the script puts the local time in front of
+every line it prints (:class:`StampedLines`); without it nothing changes.
 """
 
 from __future__ import annotations
 
+import atexit
+import io
 import os
 import sys
+import time
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [BIN, os.path.dirname(BIN)]
+
+
+# Every minute pays for what is imported here: `typing` is for the checkers only.
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    import argparse
+    from typing import TextIO
+
+
+class StampedLines(io.TextIOBase):
+    """A text stream that writes each finished line to *real*, behind the local
+    time (``2026-01-31T17:52:22+01:00 <line>``), and flushes it. Only ``\\n``
+    ends a line; an unfinished last one is written at exit."""
+
+    def __init__(self, real: TextIO) -> None:
+        import threading  # pylint: disable=import-outside-toplevel
+
+        super().__init__()
+        self.real = real
+        self.tail = ""
+        self.lock = threading.RLock()
+        atexit.register(self.finish)
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, s: str) -> int:
+        with self.lock:
+            *lines, self.tail = (self.tail + s).split("\n")
+            for line in lines:
+                now = time.localtime(time.time())
+                at = time.strftime("%Y-%m-%dT%H:%M:%S%z", now)
+                self.real.write(f"{at[:-2]}:{at[-2:]} {line}\n")
+            if lines:
+                self.real.flush()
+        return len(s)
+
+    def finish(self) -> None:
+        """Write an unfinished last line."""
+        if self.tail:
+            self.write("\n")
+
+
+# In front of the imports below, so that their failures are stamped too. Only
+# for the script itself: importing it must leave the caller's streams alone.
+if __name__ == "__main__" and os.environ.get("AGENT_LOGIN_STAMP_LINES") == "1":
+    sys.stdout = StampedLines(sys.stdout)  # type: ignore[assignment]
+    sys.stderr = StampedLines(sys.stderr)  # type: ignore[assignment]
+
 # pylint: disable=wrong-import-position
 import access_sweep_fast as fast  # noqa: E402
 
 import job_outcome  # noqa: E402
 
 # pylint: enable=wrong-import-position
-
-TYPE_CHECKING = False
-if TYPE_CHECKING:
-    import argparse
 
 #: The LaunchAgent's call (agent_login_jobs.access_sweep_plist).
 SCHEDULED_ARGV = ["-A", "-q", "-S"]

@@ -1806,8 +1806,13 @@ the `himalaya` helpers. The CDP endpoint is always `http://127.0.0.1:<port>` (ne
   journaled (`access_sweep`), a failure only when the previous non-busy pass
   did not fail or the last journaled failure is an hour old (likewise a
   repeating `-A` child timeout, `<cache>/access-sweep-timeouts.json`), a
-  clean pass never. `browser.py sweep-access -n` lists the team cookies
-  without deleting anything. `browser.py doctor` prints an
+  clean pass never. Who stamps the log lines: `log-ts.py` in front of the job
+  (the form `agent-login.py -P` prints, without the variable below; it stays
+  valid), or, with `AGENT_LOGIN_STAMP_LINES=1`, `access_sweep.py` itself. The
+  Home Manager job differs from the `-P` form where it starts the sweep
+  without `log-ts.py` and sets that variable; setting it under `log-ts.py`
+  would stamp each line twice. `browser.py sweep-access -n` lists the team
+  cookies without deleting anything. `browser.py doctor` prints an
   `access team cookies` line (❌ with host + name when one is present, never a
   value) and an `access sweep` line (❌ last pass failed, ⚠ no pass in 5 min,
   ⚠ only busy passes and no real sweep in 5 min — a stuck maintenance record
