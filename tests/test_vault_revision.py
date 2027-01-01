@@ -136,6 +136,16 @@ def test_items_read_both_collections_once_and_fill_the_secret_listing(tmp_path):
         ["list", "items", "--collectionid", "coll-login"],
         ["list", "items", "--collectionid", "coll-s"],
     ]
+    # every leak-check label is read in one such read too, not one per label
+    log.unlink()
+    snap = v.leak_snapshot()
+    assert snap.secret_values("svc").fields["password"] == "s" * 20
+    with pytest.raises(vault.NotFillable):
+        snap.fill_secret("ricardo")  # there, not opted in: no "gone"
+    with pytest.raises(vault.ItemGone):
+        snap.fill_secret("nope")
+    verbs = _verbs(log)
+    assert verbs.count("unlock") == 1 and verbs.count("list") == 2
 
 
 def test_unchanged_revision_skips_bw_after_the_ttls(tmp_path):

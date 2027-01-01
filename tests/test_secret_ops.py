@@ -18,6 +18,7 @@ import os
 import re
 import socket
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -437,7 +438,12 @@ def test_refresh_without_namespaces_pushes_unconditionally(tmp_path, vals):
         )
         try:
             assert _secret(brk, [("plain", "password")])["ok"]
+            now = [0.0]
+            assert isinstance(brk.leakcheck, leakcheck.LeakCheck)
+            brk.leakcheck.clock = lambda: now[0]
             assert brk.refresh_leakcheck() == 1
+            assert brk.refresh_leakcheck() == 0  # not at every look
+            now[0] += leakcheck.REPUSH_INTERVAL_S
             assert brk.refresh_leakcheck() == 1
         finally:
             keeper.close()
@@ -453,6 +459,8 @@ def test_refresh_drops_labels_of_removed_items(env, vals, tmp_path):
     assert brk.refresh_leakcheck() == 1
     labels = json.loads((home / "leakcheck-labels.json").read_text())["labels"]
     assert labels == [["github", "password"]]
+    rec = json.loads(_audit(home).splitlines()[-1])
+    assert rec["dropped"] == ["loginbroker:plain:password: no such item in the vault"]
 
 
 def test_refresh_keeps_the_names_when_the_vault_reads_nothing(env, vals):
@@ -461,14 +469,29 @@ def test_refresh_keeps_the_names_when_the_vault_reads_nothing(env, vals):
     brk, keeper, home = env
     assert _secret(brk, [("plain", "password"), ("github", "password")])["ok"]
 
-    def unreadable(_item):
+    def unreadable():
         raise vault.VaultError("bw unlock failed")
 
-    brk.vault.secret_values = unreadable
+    def names():
+        labels = json.loads((home / "leakcheck-labels.json").read_text())["labels"]
+        return sorted(map(tuple, labels))
+
+    now = [0.0]
+    brk.leakcheck.clock = lambda: now[0]
+    readable = brk.vault.leak_snapshot
+    brk.vault.leak_snapshot = unreadable
     keeper.restart()
-    assert brk.refresh_leakcheck() == 0
-    labels = json.loads((home / "leakcheck-labels.json").read_text())["labels"]
-    assert sorted(map(tuple, labels)) == [("github", "password"), ("plain", "password")]
+    both = [("github", "password"), ("plain", "password")]
+    assert brk.refresh_leakcheck() == 0 and names() == both
+    brk.vault.leak_snapshot = readable
+    assert brk.refresh_leakcheck() == 0  # no vault read at every look
+    now[0] += leakcheck.RETRY_FIRST_S
+    assert brk.refresh_leakcheck() == 2 and names() == both
+    # a vault that lists nothing proves nothing either
+    brk.vault.leak_snapshot = lambda: replace(readable(), items=[], values={})
+    keeper.restart()
+    assert brk.refresh_leakcheck() == 0 and names() == both
+    _assert_clean(_audit(home), vals)
 
 
 def test_refresh_failure_is_audited_by_label_only(env, vals):

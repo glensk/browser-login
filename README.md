@@ -1122,8 +1122,13 @@ leak a password, lock an account or race a login:
   appears in commits on purpose (a Gmail login). An item whose username IS the
   credential (an account number, an application key) carries the custom field
   `agent_secret_username_is_credential = true` and keeps it inventoried; any
-  value other than `true`/`false` refuses the item. The broker re-pushes its
-  labels once at start and then every 10 min.
+  value other than `true`/`false` refuses the item. The secretkeeper holds the
+  labels in memory only: every 20 s the broker asks it (`ping`) how many it has
+  and, after a secretkeeper restart, pushes all again from one vault read. A
+  label without a value (vault unreadable, item held or refused) stays known and
+  is tried again after 1 min, then ever later (at most 5 min, for a refused item
+  1 h); only a label whose item is gone is forgotten. Both are named in the
+  `leakcheck_refresh` audit line (`secret-run -A`).
 - **One item, one collection — the `agent_script` gate (tp#991).** ONE
   Vaultwarden collection holds every agent-usable item. The browser fill is
   unchanged (items with `agent_fill_origins` / `agent_site`, origin binding,

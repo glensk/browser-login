@@ -22,7 +22,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import secret_fixtures as sf  # noqa: E402
 
-from broker import secret_ops, vault  # noqa: E402
+from broker import leakcheck, secret_ops, vault  # noqa: E402
 
 UID = 501
 ITEM = "mem-service-hmac"
@@ -188,3 +188,56 @@ def test_table_is_read_only():
 def test_peer_telemetry_unknown_pid():
     out = secret_ops.peer_telemetry(None)
     assert out == {"peer_pid": None, "peer_ppid": None, "peer_exe": ""}
+
+
+def test_a_label_the_re_push_cannot_read_stays_known(value):
+    """After a secretkeeper restart the service-bound label was dropped for good
+    (``secret`` refuses such an item), and so was any item held just then: both
+    values were no longer searched for in tool output."""
+    other = sf.sentinel()
+    held = {"agent_script": "true", "agent_hold": "20270101T120000Z-a1b2c3"}
+    bound = _bound(value)
+    with sf.sockdir() as d:
+        plain = sf.secret_item("Plain", other, fields={"agent_script": "true"})
+        brk, keeper, home = _make(d, [bound, plain])
+        now = [0.0]
+        brk.leakcheck.clock = lambda: now[0]
+        try:
+            assert _service(brk)["ok"] is True
+            req = {"op": "secret", "items": [{"item": "plain"}], "env": ["X"]}
+            assert brk.handle(req, UID)["ok"] is True
+            on_hold = sf.secret_item("Plain", other, fields=held)
+            sf.write_vault(
+                d / "v.json", [], logins=[bound, on_hold], secret_gate="agent_script"
+            )
+            keeper.restart()
+            assert brk.refresh_leakcheck() == 1
+            assert set(keeper.labels) == {f"loginbroker:{ITEM}:password"}
+            line = json.loads(_audit_text(home).splitlines()[-1])
+            assert line["unread"] == ["loginbroker:plain:password: refused (held)"]
+            reads = len(keeper.syncs)
+            assert brk.refresh_leakcheck() == 0 and len(keeper.syncs) == reads
+            sf.write_vault(
+                d / "v.json", [], logins=[bound, plain], secret_gate="agent_script"
+            )
+            now[0] += 60.0
+            assert brk.refresh_leakcheck() == 1  # only the one that was missing
+            assert keeper.labels["loginbroker:plain:password"][0] == other
+            assert value not in _audit_text(home) and other not in _audit_text(home)
+        finally:
+            keeper.close()
+
+
+def test_a_seed_label_is_pushed_without_being_persisted(env, value):
+    """The label dropped before the repair comes back at the broker's start, not
+    only when its service asks again; one the vault lacks stays out."""
+    brk, keeper, home = env
+    brk.leakcheck = leakcheck.LeakCheck(
+        keeper.path,
+        home / "leakcheck-labels.json",
+        seeds=[(ITEM, "password"), ("absent", "password")],
+    )
+    assert brk.refresh_leakcheck() == 1
+    assert keeper.labels[f"loginbroker:{ITEM}:password"][0] == value
+    assert brk.leakcheck.persisted() == [(ITEM, "password")]
+    assert brk.refresh_leakcheck() == 0

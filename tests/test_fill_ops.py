@@ -150,9 +150,9 @@ class FakeLeak:
             raise leakcheck.LeakCheckUnavailable("secretkeeper not reachable")
         self.ev.registered.extend(entries)
 
-    def refresh(self, fetch: Any) -> int:
+    def refresh(self, fetch: Any) -> leakcheck.RefreshResult:
         del fetch
-        return 0
+        return leakcheck.RefreshResult()
 
 
 class Clock:
@@ -540,7 +540,7 @@ def test_resolve_item_name_then_id_then_alias():
     assert fill_ops.resolve_item(twins, "T") == "ambiguous"
 
 
-def test_refresh_repushes_fill_labels_through_fill_secret(tmp_path, vals):
+def test_refresh_repushes_fill_labels_judged_as_a_fill(tmp_path, vals):
     with sf.sockdir() as d:
         keeper = sf.FakeSecretkeeper(str(d / "keeper.sock"))
         try:

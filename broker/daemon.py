@@ -188,14 +188,14 @@ from broker.idp_reasons import body_too_large  # noqa: E402
 from broker.idp_reasons import classify as idp_classify  # noqa: E402
 from broker.idp_reasons import rule_for as idp_rule_for  # noqa: E402
 from broker.leakcheck import (  # noqa: E402
-    DEFAULT_SOCKET as SECRETKEEPER_SOCKET,
-)
-from broker.leakcheck import (  # noqa: E402
-    REPUSH_INTERVAL_S,
+    CHECK_INTERVAL_S,
     DisabledLeakCheck,
     LeakCheck,
     Registrar,
     UnconfiguredLeakCheck,
+)
+from broker.leakcheck import (  # noqa: E402
+    DEFAULT_SOCKET as SECRETKEEPER_SOCKET,
 )
 from broker.limiter import (  # noqa: E402
     AttemptGrant,
@@ -253,6 +253,7 @@ from broker.statefile import write_json_atomic  # noqa: E402
 from broker.useragent import CHROME_UA_TEMPLATE, engine_user_agent  # noqa: E402
 from broker.vault import (  # noqa: E402
     GATE_OK,
+    SERVICE_ITEMS,
     SITE_ID_RE,
     TXID_RE,
     USERNAME_ONLY,
@@ -262,6 +263,7 @@ from broker.vault import (  # noqa: E402
     FixtureVault,
     GateRow,
     Held,
+    LeakSnapshot,
     Secret,
     SecretItem,
     SecretValues,
@@ -1683,6 +1685,10 @@ class _LazyBwVault:
     def service_values(self, secret_id: str) -> SecretValues | str:
         """See ``BwVault.service_values`` (tp#1303)."""
         return self._vault().service_values(secret_id)
+
+    def leak_snapshot(self) -> LeakSnapshot:
+        """See ``BwVault.leak_snapshot``."""
+        return self._vault().leak_snapshot()
 
     def invalidate(self) -> int:
         """Bump the cache generation (no bootstrap read needed)."""
@@ -3304,11 +3310,12 @@ def _home_owner_uid(home: Path) -> int | None:
 
 def _leakcheck_loop(broker: Broker, stop: threading.Event) -> None:
     """Re-push at start (a secretkeeper restarted while the broker was down),
-    then every REPUSH_INTERVAL_S (tp#1138 B5)."""
+    then look every CHECK_INTERVAL_S whether it lost them (tp#1138 B5): one
+    ``ping``, a vault read only when labels are missing."""
     while True:
         with contextlib.suppress(Exception):
             broker.refresh_leakcheck()
-        if stop.wait(REPUSH_INTERVAL_S):
+        if stop.wait(CHECK_INTERVAL_S):
             return
 
 
@@ -3374,7 +3381,13 @@ def main(  # pylint: disable=too-many-return-statements,too-many-branches,too-ma
         )
         leakcheck = DisabledLeakCheck()
     else:
-        leakcheck = LeakCheck(args.leakcheck_socket, home / "leakcheck-labels.json")
+        leakcheck = LeakCheck(
+            args.leakcheck_socket,
+            home / "leakcheck-labels.json",
+            # asked for once per start of its service, so a label lost before
+            # tp#3939 would stay lost until that service restarts
+            seeds=[(item, "password") for item in SERVICE_ITEMS],
+        )
     broker = Broker(
         vault,
         limiter,

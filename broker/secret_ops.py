@@ -40,7 +40,14 @@ from pathlib import Path
 from typing import Any
 
 from broker import auditlog
-from broker.leakcheck import LeakCheckUnavailable, Registrar
+from broker.leakcheck import (
+    Dropped,
+    LeakCheckUnavailable,
+    Name,
+    Reading,
+    Registrar,
+    Unread,
+)
 from broker.limiter import Denied, Limiter
 from broker.recipes import fresh_totp, parse_totp
 from broker.runs import RunError, RunStateError, RunTable, nonce_prefix
@@ -49,6 +56,7 @@ from broker.vault import (
     BAD_SECRET_GATE,
     FILL_LABEL_PREFIX,
     GATE_COLLECTIONS,
+    GATE_HELD,
     GATE_OK,
     GATE_REPORT,
     GATE_SERVICE_ONLY,
@@ -58,6 +66,10 @@ from broker.vault import (
     SERVICE_ITEMS,
     SITE_ID_RE,
     BadSecretGate,
+    Held,
+    ItemGone,
+    LeakSnapshot,
+    NotFillable,
     SecretItem,
     SecretsNotConfigured,
     SecretValues,
@@ -152,6 +164,50 @@ def inventoried(field: str, *, username_is_credential: bool) -> bool:
     return field not in UNINVENTORIED_FIELDS or username_is_credential
 
 
+NOT_INVENTORIED = Dropped("not inventoried")
+NO_VALUE = Unread("the item has no such value", refused=True)
+
+
+def _fill_reading(snap: LeakSnapshot, site: str, fld: str) -> Reading:
+    """A ``safari_fill`` label: the login item, read for a fill."""
+    if not inventoried(fld, username_is_credential=False):
+        return NOT_INVENTORIED
+    sec = snap.fill_secret(site)
+    value = {"username": sec.username, "password": sec.password}.get(fld)
+    return value or NO_VALUE
+
+
+def _secret_reading(snap: LeakSnapshot, item: str, fld: str) -> Reading:
+    """A ``secret`` or ``service_secret`` label."""
+    it = snap.secret_item(item)
+    refused = it.refused and item not in SERVICE_ITEMS
+    if not inventoried(fld, username_is_credential=it.username_is_credential):
+        # a refused item may not show its username flag
+        if not (refused and inventoried(fld, username_is_credential=True)):
+            return NOT_INVENTORIED
+    if refused:
+        return Unread(f"refused ({it.code})", refused=it.code != GATE_HELD)
+    return snap.secret_values(item).fields.get(fld) or NO_VALUE
+
+
+def leak_reading(snap: LeakSnapshot, item: str, fld: str) -> Reading:
+    """The value behind the label ``(item, fld)``, or why there is none: only an
+    item the vault no longer holds, or a name that is not inventoried (one
+    persisted before tp#1138/tp#1156), is ``Dropped``."""
+    try:
+        if item.startswith(FILL_LABEL_PREFIX):
+            return _fill_reading(snap, item[len(FILL_LABEL_PREFIX) :], fld)
+        return _secret_reading(snap, item, fld)
+    except ItemGone:
+        return Dropped("no such item in the vault")
+    except Held:
+        return Unread("held by a credential rotation")
+    except NotFillable as exc:
+        return Unread(f"refused ({exc.code})", refused=True)
+    except VaultError as exc:
+        return Unread(str(exc))
+
+
 def peer_telemetry(pid: int | None) -> dict[str, Any]:
     """tp#1303: value-free telemetry of a peer process for the audit line: its
     pid, parent pid and executable (``/bin/ps``; "" when unknown). Never used to
@@ -211,6 +267,9 @@ class SecretOps:  # pylint: disable=too-few-public-methods
     secret_limiter: Limiter
     runs: RunTable
     leakcheck: Registrar
+    # what the last ``leakcheck_refresh`` audit line said (names only)
+    _leak_down: str = ""
+    _leak_unread: tuple[str, ...] = ()
     _items_lock: threading.Lock
     _items_cache: Any
 
@@ -593,40 +652,40 @@ class SecretOps:  # pylint: disable=too-few-public-methods
         return self.vault.invalidate()
 
     def refresh_leakcheck(self) -> int:
-        """Re-push issued labels when the secretkeeper lost them (thread body)."""
+        """Re-push issued labels when the secretkeeper lost them (thread body).
+        A label that is forgotten or has no value is audited by name, the latter
+        once until something changes."""
 
-        def fetch(item: str, fld: str) -> str | None:
-            # a name persisted before tp#1138/tp#1156 that is no longer inventoried
-            # returns None, so the persisted set drops it
+        def fetch(names: list[Name]) -> dict[Name, Reading]:
             try:
-                if item.startswith(FILL_LABEL_PREFIX):
-                    # a `safari_fill` label: the login item, read for a fill
-                    if not inventoried(fld, username_is_credential=False):
-                        return None
-                    sec = self.vault.fill_secret(item[len(FILL_LABEL_PREFIX) :])
-                    return {"username": sec.username, "password": sec.password}.get(fld)
-                if not inventoried(fld, username_is_credential=user_cred(item)):
-                    return None
-                return self.vault.secret_values(item).fields.get(fld)
-            except VaultError:
-                return None
-
-        def user_cred(item: str) -> bool:
-            listing = self._secret_listing()
-            it = listing.get(item) if not _is_error(listing) else None
-            return isinstance(it, SecretItem) and it.username_is_credential
+                snap = self.vault.leak_snapshot()
+            except VaultError as exc:
+                return {name: Unread(str(exc)) for name in names}
+            return {name: leak_reading(snap, *name) for name in names}
 
         try:
-            pushed = self.leakcheck.refresh(fetch)
+            res = self.leakcheck.refresh(fetch)
         except LeakCheckUnavailable as exc:
-            self.audit(
-                "leakcheck_refresh",
-                None,
-                "leakcheck_unavailable",
-                None,
-                {"detail": str(exc)},
-            )
+            if self._leak_down != str(exc):
+                self._leak_down = str(exc)
+                self.audit(
+                    "leakcheck_refresh",
+                    None,
+                    "leakcheck_unavailable",
+                    None,
+                    {"detail": str(exc)},
+                )
             return 0
-        if pushed:
-            self.audit("leakcheck_refresh", None, "ok", None, {"pushed": pushed})
-        return pushed
+        self._leak_down = ""
+        news = res.unread and res.unread != self._leak_unread
+        if res.pushed or res.dropped or res.unread:
+            self._leak_unread = res.unread
+        if res.pushed or res.dropped or news:
+            extra: dict[str, Any] = {"pushed": res.pushed}
+            if res.dropped:
+                extra["dropped"] = list(res.dropped)
+            if res.unread:
+                extra["unread"] = list(res.unread)
+            result = "partial" if res.unread else "ok"
+            self.audit("leakcheck_refresh", None, result, None, extra)
+        return res.pushed

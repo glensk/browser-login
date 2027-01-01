@@ -257,6 +257,10 @@ class VaultError(RuntimeError):
     code = "vault_error"
 
 
+class ItemGone(VaultError):
+    """A vault read that worked shows no such item."""
+
+
 class MissingSecret(VaultError):
     """The item was read but lacks the secret its login mode needs: no
     password (``no_password``), or a username-only item without a username
@@ -655,6 +659,9 @@ class Vault(Protocol):
 
     def service_values(self, secret_id: str) -> SecretValues | str:
         """tp#1303: a ``SERVICE_ITEMS`` item's values, or its refusal code."""
+
+    def leak_snapshot(self) -> LeakSnapshot:
+        """tp#3939: ONE uncached read of everything a leak-check label can name."""
 
     def invalidate(self) -> int:
         """Drop every cached value; returns the new cache generation."""
@@ -1210,6 +1217,65 @@ def filter_org(raw_items: list[Any], org_id: str | None, coll_id: str) -> list[A
     return out
 
 
+@dataclass(frozen=True)
+class LeakSnapshot:  # pylint: disable=too-many-instance-attributes
+    """tp#3939: one read of both collections, for pushing the leak-check labels
+    again. Each lookup answers a value, raises ``ItemGone`` when the read shows
+    no such item, and another ``VaultError`` when the item is there but not
+    served. A read that shows no item at all proves nothing: never ``ItemGone``.
+    ``repr`` is redacted on purpose."""
+
+    logins: list[Any] = field(repr=False)
+    items: list[SecretItem] = field(repr=False)
+    values: Mapping[str, SecretValues] = field(repr=False)
+    service: Mapping[str, SecretValues | str] = field(repr=False)
+    gate: str = GATE_COLLECTIONS
+    membership: Membership | None = None
+    dev: bool = False
+    # why the secret side was not read ("" = it was)
+    secrets_problem: str = ""
+
+    def secret_item(self, secret_id: str) -> SecretItem:
+        """The item a request for `secret_id` reaches, refused or not."""
+        if self.secrets_problem:
+            raise VaultError(self.secrets_problem)
+        if not self.items:
+            raise VaultError("the vault read shows no items")
+        hit = resolve_secret(self.items, secret_id)
+        if hit is None:
+            raise ItemGone(f"unknown secret {secret_id!r}")
+        return hit
+
+    def secret_values(self, secret_id: str) -> SecretValues:
+        """The values of a secret item; of a ``SERVICE_ITEMS`` one too (the
+        ``service_secret`` op registers that label)."""
+        it = self.secret_item(secret_id)
+        if secret_id in SERVICE_ITEMS:
+            got = self.service.get(secret_id, "unknown")
+            if isinstance(got, SecretValues):
+                return got
+            raise VaultError(f"{secret_id}: {got}")
+        vals = self.values.get(secret_id)
+        if vals is None:
+            raise VaultError(f"{secret_id}: {it.code}")
+        return vals
+
+    def fill_secret(self, site: str) -> Secret:
+        """As ``Vault.fill_secret``, from this read."""
+        if not self.logins:
+            raise VaultError("the vault read shows no items")
+        return secret_from_json(
+            _find(
+                self.logins,
+                site,
+                dev=self.dev,
+                membership=self.membership,
+                gate=self.gate,
+                fill=True,
+            )
+        )
+
+
 class _SecretSource:
     """Cached, single-flight access to the secret read (mixin).
 
@@ -1242,6 +1308,44 @@ class _SecretSource:
 
     def _load_secrets(self, key: tuple[str, ...]) -> tuple[list[Any], list[Any] | None]:
         raise SecretsNotConfigured(NO_SECRETS_COLLECTION)
+
+    def _load_leak(
+        self, with_secrets: bool
+    ) -> tuple[list[Any], list[Any]]:  # pragma: no cover - abstract
+        """One uncached read: (legacy secrets items, login items)."""
+        raise NotImplementedError
+
+    def leak_snapshot(self) -> LeakSnapshot:
+        """See ``Vault.leak_snapshot``."""
+        problem = ""
+        gate = self.secret_gate()[0]
+        try:
+            self._secrets_key()
+        except (BadSecretGate, SecretsNotConfigured) as exc:
+            problem = str(exc)
+        raw, logins = self._load_leak(not problem)
+        items: list[SecretItem] = []
+        values: dict[str, SecretValues] = {}
+        service: dict[str, SecretValues | str] = {}
+        membership = self._membership()  # pylint: disable=assignment-from-none
+        if not problem:
+            login_raw = logins if gate == GATE_AGENT_SCRIPT else None
+            items, values = build_secret_items(
+                raw, membership=membership, gate=gate, login_raw=login_raw
+            )
+            service = build_service_values(
+                raw, membership=membership, gate=gate, login_raw=login_raw
+            )
+        return LeakSnapshot(
+            logins=logins,
+            items=items,
+            values=values,
+            service=service,
+            gate=gate if gate in SECRET_GATES else GATE_COLLECTIONS,
+            membership=membership,
+            dev=bool(getattr(self, "dev", False)),
+            secrets_problem=problem,
+        )
 
     def _revision(self) -> str | None:
         """tp#1963: the account revision now; None = unknown (read in full)."""
@@ -2114,7 +2218,11 @@ def _find(  # pylint: disable=too-many-arguments
                     "its password"
                 )
             return raw
-    raise VaultError(f"unknown site {site!r}")
+    used = {id(r) for r in raws}
+    skipped = [r for r in raw_items if isinstance(r, Mapping) and id(r) not in used]
+    if any(it.site == site for it in build_items(skipped, dev=dev)):
+        raise VaultError(f"unknown site {site!r}")  # there, but no login any more
+    raise ItemGone(f"unknown site {site!r}")
 
 
 def _fill_check(it: SiteItem) -> None:
@@ -2346,6 +2454,10 @@ class FixtureVault(_SecretSource):
             raw = filter_org(raw, org, coll) if org and coll else raw
         login_raw = self._raw() if key[0] == GATE_AGENT_SCRIPT else None
         return raw, login_raw
+
+    def _load_leak(self, with_secrets: bool) -> tuple[list[Any], list[Any]]:
+        raw = self._load_secrets((GATE_COLLECTIONS,))[0] if with_secrets else []
+        return raw, self._raw()
 
     def collections(self) -> list[tuple[str, str, str, str]]:
         """``(org_id, org_name, collection_id, collection_name)`` rows."""
@@ -2729,6 +2841,17 @@ class BwVault(_SecretSource):
         raw = raws[0] if self.boot.secrets_collection_id else []
         login_raw = raws[-1] if key[0] == GATE_AGENT_SCRIPT else None
         return raw, login_raw
+
+    def _load_leak(self, with_secrets: bool) -> tuple[list[Any], list[Any]]:
+        reads: list[tuple[str | None, str]] = [
+            (self.boot.organization_id, self.boot.collection_id)
+        ]
+        if with_secrets and self.boot.secrets_collection_id:
+            reads.append(
+                (self.boot.secrets_organization_id, self.boot.secrets_collection_id)
+            )
+        raws = self._raw_many(reads)
+        return (raws[1] if len(raws) > 1 else []), raws[0]
 
     def _memo_sites(self, login_raw: list[Any], gen: int, revision: str | None) -> None:
         if not revision:
