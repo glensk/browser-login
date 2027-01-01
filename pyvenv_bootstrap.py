@@ -1,4 +1,4 @@
-# pyvenv_bootstrap v9 — managed copy; edit the canonical, then pyvenv.py -S
+# pyvenv_bootstrap v10 — managed copy; edit the canonical, then pyvenv.py -S
 """Run a repo's Python scripts under the repo's own ``.venv``, from any cwd, creating
 the venv on first use. A byte-identical managed copy: change it only at the source.
 
@@ -19,9 +19,15 @@ dependency source, the first of:
 
 * ``pyproject.toml`` with a ``[project]`` table AND a ``uv.lock`` that lists packages
   → ``uv sync --frozen`` (needs ``uv``). A tool-only pyproject or an empty lock does
-  not count: ``uv sync`` would give an empty venv.
+  not count: ``uv sync`` would give an empty venv. The sync that follows a creation
+  gets the pinned Python too (below), a repair sync does not.
 * ``requirements.lock``, else ``requirements.txt`` → ``uv pip install -r``; without
   ``uv``: ``python -m venv`` + ``pip install -r``.
+
+Pinned Python: an exact ``X.Y.Z`` (or ``cpython@X.Y.Z``) in ``<root>/.python-version``
+is the version ``uv`` creates the venv with, so the venv does not follow uv's minor
+link to the next patch. A pin below ``python_min`` fails before anything is deleted. An
+existing venv is not migrated; without ``uv`` the pin is not used.
 
 What happens:
 
@@ -56,13 +62,14 @@ import hashlib
 import importlib
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 from typing import Any, NoReturn, TextIO
 
-VERSION = 9
+VERSION = 10
 
 _SENTINEL_ENV = "PYVENV_BOOTSTRAPPED"
 _STAMP = ".pyvenv-input-sha256"
@@ -263,6 +270,34 @@ def _find_python(python_min: tuple[int, int] | None) -> str | None:
     return None
 
 
+def _pinned_python(root: str) -> str | None:
+    """The exact Python ``<root>/.python-version`` asks for, as a uv request.
+
+    ``X.Y.Z`` → ``X.Y.Z``; ``cpython@X.Y.Z`` / ``cpython-X.Y.Z`` → ``cpython@X.Y.Z``.
+    Only the first line that is neither blank nor a comment counts; anything else
+    (``3.12``, ``pypy@…``, a range, no readable file) → None, no exact pin."""
+    try:
+        with open(os.path.join(root, ".python-version"), encoding="utf-8") as fh:
+            lines = [line.strip() for line in fh]
+    except (OSError, UnicodeDecodeError):
+        return None
+    first = next((line for line in lines if line and not line.startswith("#")), "")
+    match = re.fullmatch(r"(cpython[@-])?([0-9]+\.[0-9]+\.[0-9]+)", first)
+    if match is None:
+        return None
+    return ("cpython@" if match[1] else "") + match[2]
+
+
+def _check_pin(root: str, pin: str, python_min: tuple[int, int] | None) -> None:
+    """Fail when the pin contradicts the floor: no venv could satisfy both."""
+    version = tuple(int(part) for part in pin.rpartition("@")[2].split("."))
+    if python_min and not _version_ok(python_min, version):
+        _fail(
+            f"{root}/.python-version pins {pin}, below python_min "
+            f"{python_min[0]}.{python_min[1]}; raise .python-version or lower python_min"
+        )
+
+
 def _lock_path(root: str) -> str:
     """Per-root lock file OUTSIDE the repo (no untracked file to gitignore):
     ``~/.cache/pyvenv/locks/<sha256 of the root path>.lock``."""
@@ -311,9 +346,16 @@ class _RootLock:
                 self.fh.close()
 
 
-def _install(
-    root: str, mode: str, files: list[str], uv: str | None, venv_python: str
+def _install(  # pylint: disable=too-many-arguments
+    root: str,
+    mode: str,
+    files: list[str],
+    uv: str | None,
+    venv_python: str,
+    *,
+    pin: str | None,
 ) -> bool:
+    """Install the dependency source; ``pin`` is set only right after a creation."""
     if mode == "project":
         if uv is None:
             _fail(
@@ -321,7 +363,8 @@ def _install(
                 "install uv or export requirements: uv export --format requirements-txt "
                 "> requirements.txt"
             )
-        return _run([uv, "sync", "--frozen", "--project", root]) if uv else False
+        argv = [uv, "sync", "--frozen", "--project", root]
+        return _run(argv + (["--python", pin] if pin else []))
     if mode == "requirements":
         if uv is not None:
             return _run([uv, "pip", "install", "--python", venv_python, "-r", files[0]])
@@ -330,28 +373,40 @@ def _install(
 
 
 def _make_venv(
-    venv_dir: str, venv_python: str, python_min: tuple[int, int] | None, uv: str | None
+    venv_dir: str,
+    venv_python: str,
+    python_min: tuple[int, int] | None,
+    uv: str | None,
+    pin: str | None,
 ) -> None:
     """Create the bare venv directory (no packages yet) with uv or python -m venv."""
-    _debug(f"create {venv_dir}")
     if uv is not None:
-        argv: list[str] = [uv, "venv", venv_dir]
-        if python_min:
-            argv += ["--python", f">={python_min[0]}.{python_min[1]}"]
-        created = _run(argv) and os.path.exists(venv_python)
-    else:
-        base = _find_python(python_min)
-        if base is None:
-            floor = f"{python_min[0]}.{python_min[1]}" if python_min else "3"
-            _fail(
-                f"no interpreter >= {floor} found and `uv` is not on PATH; install uv "
-                f"(https://docs.astral.sh/uv/) or a python{floor}"
-            )
-        created = _run([base, "-m", "venv", venv_dir]) and os.path.exists(venv_python)
-    if not created:
+        request = pin or (f">={python_min[0]}.{python_min[1]}" if python_min else "")
+        _debug(f"create {venv_dir}" + (f" python {pin} (pinned)" if pin else ""))
+        args = ["venv", venv_dir] + (["--python", request] if request else [])
+        if _run([uv, *args]) and os.path.exists(venv_python):
+            return
+        # A half-made venv must not pass for a venv on the next start.
+        shutil.rmtree(venv_dir, ignore_errors=True)
         _fail(
-            f"could not create {venv_dir} (tried {'uv venv' if uv else 'python -m venv'})"
+            f"could not create {venv_dir} with python {request or '(any)'}; "
+            f"run by hand: {shlex.join(['uv', *args])}"
+            + (
+                f" (not installed? uv python install {pin.rpartition('@')[2]})"
+                if pin
+                else ""
+            )
         )
+    _debug(f"create {venv_dir}")
+    base = _find_python(python_min)
+    if base is None:
+        floor = f"{python_min[0]}.{python_min[1]}" if python_min else "3"
+        _fail(
+            f"no interpreter >= {floor} found and `uv` is not on PATH; install uv "
+            f"(https://docs.astral.sh/uv/) or a python{floor}"
+        )
+    if not (_run([base, "-m", "venv", venv_dir]) and os.path.exists(venv_python)):
+        _fail(f"could not create {venv_dir} (tried python -m venv)")
 
 
 def _create_or_repair(
@@ -379,6 +434,9 @@ def _create_or_repair(
         # Another process may have finished the job while we waited.
         if reason != "repair" and _venv_ready(root, requires, python_min):
             return venv_python
+        pin = _pinned_python(root)
+        if pin:
+            _check_pin(root, pin, python_min)  # before any rmtree
         incomplete = os.path.join(venv_dir, _INCOMPLETE)
         if os.path.exists(incomplete) or (
             os.path.isdir(venv_dir) and not os.path.exists(venv_python)
@@ -389,9 +447,10 @@ def _create_or_repair(
             _debug(f"rebuild {venv_dir} (interpreter below the floor)")
             shutil.rmtree(venv_dir, ignore_errors=True)
         if not os.path.exists(venv_python):
-            _make_venv(venv_dir, venv_python, python_min, uv)
+            _make_venv(venv_dir, venv_python, python_min, uv, pin)
         else:
             _debug(f"repair {venv_dir}")
+            pin = None  # a repair keeps the interpreter the venv has
         try:
             with open(incomplete, "w", encoding="utf-8") as fh:
                 fh.write(reason + "\n")
@@ -400,7 +459,7 @@ def _create_or_repair(
         # Digest what is about to be installed, not what exists afterwards: an
         # input edited mid-install must leave the stamp stale.
         digest = _input_digest(files) if files else ""
-        if not _install(root, mode, files, uv, venv_python):
+        if not _install(root, mode, files, uv, venv_python, pin=pin):
             _fail(
                 f"installing into {venv_dir} failed; run by hand: "
                 + (
@@ -541,7 +600,8 @@ def ensure_venv(  # pylint: disable=too-many-arguments
             usable. REQUIRED — ``()`` means "no third-party modules, this
             interpreter is fine" (a bare call is a TypeError on purpose).
         python_min: ``(3, 10)``-style floor, part of the usability test for the
-            current AND the venv interpreter; passed to ``uv venv --python``.
+            current AND the venv interpreter; passed to ``uv venv --python``
+            unless ``.python-version`` pins an exact version (which must meet it).
         root: the dependency root (owns ``.venv`` + the dependency source);
             default = the directory of this copy.
         force_repo_venv: run under ``<root>/.venv`` even when the current
