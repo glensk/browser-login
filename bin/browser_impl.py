@@ -16763,6 +16763,9 @@ _IDENTITY_WHY = frozenset(
         "expired",
         "state",
         "code",
+        # the client's own: no usable admin bit; the broker did not answer
+        "admin",
+        "broker",
     }
 )
 # A challenge the broker refused → the client's code (default: indeterminate).
