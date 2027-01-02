@@ -170,6 +170,7 @@ import secrets
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -8601,10 +8602,13 @@ def _doctor_responsiveness(log: list[str], port: int) -> bool:
 # The LAN probe (tp#1663): one LAN URL loaded in doctor's disposable probe tab.
 # A browser without a Local Network grant fails every LAN host but the gateway
 # with ERR_ADDRESS_UNREACHABLE. Override with the env var; `off` disables it.
+# The default is a static file of a LAN-only name on the home server: no public
+# DNS record, its address in /etc/hosts comes from the LAN address registry
+# (vpn-ssh's lan-hosts-sync.py). A name of this Mac or the router proves nothing.
 LAN_PROBE_ENV = "CLAUDE_BROWSER_LAN_PROBE_URL"
-LAN_PROBE_DEFAULT_URL = "https://decide-lan.dom42.space/healthz"
+LAN_PROBE_DEFAULT_URL = "https://firefly.dom42.space/robots.txt"
 LAN_PROBE_TIMEOUT_S = 10.0
-LAN_PROBE_CONNECT_S = 3.0
+LAN_PROBE_CONNECT_S = 3.0  # each step of `_lan_absence`
 
 
 def _lan_probe_url() -> str | None:
@@ -8616,25 +8620,69 @@ def _lan_probe_url() -> str | None:
     return None if raw.lower() in ("", "off", "0", "none") else raw
 
 
-def _lan_host_reachable(url: str) -> bool:
-    """True when THIS process opens a TCP connection to the URL's host:port.
+def _lan_route(host: str) -> tuple[str, str]:
+    """(`host`'s address, ``""``) when it is a direct neighbour on a physical
+    interface, else (``""``, why not)."""
+    try:
+        route = subprocess.run(
+            ["/sbin/route", "-n", "get", host],
+            capture_output=True,
+            text=True,
+            timeout=LAN_PROBE_CONNECT_S,
+            check=False,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "", f"no route known ({type(exc).__name__})"
+    fields = dict(re.findall(r"^\s*([a-z ]+): (\S+)", route, re.MULTILINE))
+    address, interface = fields.get("route to", ""), fields.get("interface", "")
+    if not address or not interface:
+        why = "the name has no address here"
+    elif interface.startswith("lo"):
+        why = "the name points to this Mac itself"
+    elif not re.fullmatch(r"en\d+", interface):
+        why = f"reached through {interface}, not the local network"
+    elif "gateway" in fields:
+        why = "reached through a router, not the local network"
+    else:
+        return address, ""
+    return "", why
+
+
+def _lan_absence(url: str) -> str:
+    """Why this Mac is not on the LAN of `url`'s host; ``""`` when it is.
 
     Tells "the browser is denied the LAN" (❌) from "this Mac is not on that
-    LAN at all" (⚠, skipped).
+    LAN" (⚠, skipped). On the LAN = the host is directly connected on a physical
+    interface (macOS asks for the Local Network grant only there, so a VPN
+    tunnel, a router or this Mac itself proves nothing) and THIS process reaches
+    it; over https its certificate must also fit the name, because a foreign
+    network can use the same address range. Every doubt is an absence; each
+    step is bounded by `LAN_PROBE_CONNECT_S`.
     """
     try:
         parts = urllib.parse.urlsplit(url)
-        host = parts.hostname
+        host = parts.hostname or ""
         port = parts.port or {"https": 443, "http": 80}.get(parts.scheme, 0)
     except ValueError:
-        return False
-    if not host or not port:
-        return False
+        return "no valid URL"
+    if not host or not port or host.startswith("-"):
+        return "no valid URL"
+    address, why = _lan_route(host)
+    if why:
+        return why
     try:
-        with socket.create_connection((host, port), timeout=LAN_PROBE_CONNECT_S):
-            return True
-    except OSError:
-        return False
+        with socket.create_connection(
+            (address, port), timeout=LAN_PROBE_CONNECT_S
+        ) as conn:
+            if parts.scheme == "https":
+                tls = ssl.create_default_context()
+                with tls.wrap_socket(conn, server_hostname=host):
+                    pass
+    except ssl.SSLCertVerificationError:
+        return "another host answers at its address"
+    except OSError as exc:
+        return f"no answer to this process either ({type(exc).__name__})"
+    return ""
 
 
 def _doctor_lan(log: list[str], page: Any) -> None:
@@ -8654,13 +8702,13 @@ def _doctor_lan(log: list[str], page: Any) -> None:
         )
         return
     origin = _url_origin(url) or "?"
-    if not _lan_host_reachable(url):
+    absence = _lan_absence(url)
+    if absence:
         _doctor_add(
             log,
             "warn",
             "LAN probe",
-            f"{origin} is unreachable from this process too — not on that LAN? "
-            "(skipped)",
+            f"this Mac is not on the LAN of {origin}: {absence} (skipped)",
         )
         return
     try:

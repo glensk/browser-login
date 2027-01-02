@@ -1,8 +1,8 @@
 """Other repos' files are found in either checkout layout (repo_resolver.py).
 
 Regression: every path into credentials (credctl, secret-broker-client.py,
-vault-touchid's build.sh), mac-services (safari.py), mac-regular-running-tasks
-(log-ts.py) and decide (config/edge.json) spelled the vault layout
+vault-touchid's build.sh), mac-services (safari.py) and
+mac-regular-running-tasks (log-ts.py) spelled the vault layout
 ``~/obsidian/42-Git/<category>/<name>`` and broke once a repo moved to
 ``$CODE_ROOT/<host>/<owner>/<repo>``. A child process with a
 temp ``HOME`` (holding a copy of the installed coderoot resolver) and a temp
@@ -36,7 +36,6 @@ TARGETS = {
     "credentials": "home/credentials",
     "mac-services": "home/mac-services",
     "mac-regular-running-tasks": "home/mac-regular-running-tasks",
-    "decide": "infra/decide",
 }
 #: The import-time constants (and the scrub client) a child process prints.
 CHILD = """
@@ -44,13 +43,11 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import agent_login_cred, agent_login_jobs, agent_login_keychain
 import agent_login_safari, agent_login_toolchain
-from broker import access_team
 print(agent_login_cred.DAILY)
 print(agent_login_cred.CREDCTL)
 print(agent_login_jobs.LOG_TS)
 print(agent_login_keychain._scrub_client())
 print(agent_login_toolchain.VAULT_TOUCHID_BUILD)
-print(access_team.DEFAULT_EDGE_FILE)
 print(agent_login_safari.DEFAULT_SAFARI_PY)
 """
 
@@ -139,7 +136,6 @@ def test_constants_follow_the_registry(tmp_path: Path, state: str) -> None:
         str(where["mac-regular-running-tasks"] / "log-ts.py"),
         str(creds / "bin/secret-broker-client.py"),
         str(creds / "tools/vault-touchid/build.sh"),
-        str(where["decide"] / "config/edge.json"),
         str(pinned["mac-services"] / "bin/safari.py"),
     ]
 
@@ -157,7 +153,6 @@ def test_without_resolver_the_legacy_vault_paths_stay(tmp_path: Path) -> None:
         str(legacy / "home/mac-regular-running-tasks/log-ts.py"),
         "None",
         str(creds / "tools/vault-touchid/build.sh"),
-        str(legacy / "infra/decide/config/edge.json"),
         str(legacy / "home/mac-services/bin/safari.py"),
     ]
     assert _child(home, xdg, off=True) == expected

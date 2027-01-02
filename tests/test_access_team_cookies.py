@@ -173,10 +173,9 @@ class _Browser:
 
 
 @pytest.fixture(autouse=True)
-def _no_edge(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def _no_team(monkeypatch: pytest.MonkeyPatch) -> None:
     """No configured team domain unless a test sets one (the suffix rule alone)."""
     monkeypatch.delenv(access_team.TEAM_DOMAIN_ENV, raising=False)
-    monkeypatch.setenv(access_team.EDGE_FILE_ENV, str(tmp_path / "missing.json"))
 
 
 @pytest.mark.parametrize(
@@ -196,14 +195,7 @@ def test_team_host_rule(domain: str, team: bool) -> None:
     assert access_team.is_team_host(domain) is team
 
 
-def test_configured_team_domain_from_the_edge_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    edge = tmp_path / "edge.json"
-    edge.write_text(json.dumps({"team_domain": "myteam.cloudflareaccess.com"}))
-    monkeypatch.setenv(access_team.EDGE_FILE_ENV, str(edge))
-    team, src = access_team.configured_team_domain()
-    assert team == "myteam.cloudflareaccess.com" and src == str(edge)
+def test_configured_team_domain_from_the_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(access_team.TEAM_DOMAIN_ENV, "Other.CloudflareAccess.COM")
     assert access_team.configured_team_domain()[0] == "other.cloudflareaccess.com"
 
@@ -219,25 +211,18 @@ def test_configured_team_domain_from_the_edge_file(
 )
 def test_team_domain_outside_cloudflareaccess_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     value: str,
 ) -> None:
     """A team domain is always ``<team>.cloudflareaccess.com``: anything else
-    (``dom42.space`` would match every app cookie) is refused from the env
-    and from the edge file, with the reason in doctor; app cookies stay."""
+    (``dom42.space`` would match every app cookie) is refused, with the
+    reason in doctor; app cookies stay."""
     monkeypatch.setenv(access_team.TEAM_DOMAIN_ENV, value)
     team, why = access_team.configured_team_domain()
     assert team is None and "not a subdomain of cloudflareaccess.com" in why
     assert access_team.TEAM_DOMAIN_ENV in why
     assert not access_team.is_team_host("calibre.dom42.space")
     assert not access_team.is_team_host(".access.example.org")
-    monkeypatch.delenv(access_team.TEAM_DOMAIN_ENV)
-    edge = tmp_path / "edge.json"
-    edge.write_text(json.dumps({"team_domain": value}))
-    monkeypatch.setenv(access_team.EDGE_FILE_ENV, str(edge))
-    team, why = access_team.configured_team_domain()
-    assert team is None and "not a subdomain" in why and str(edge) in why
     app = _ck("calibre.dom42.space", "CF_Authorization")
     monkeypatch.setattr(browser, "_browser_ws_url", lambda _port: "ws://fake")
     monkeypatch.setattr(browser, "_cdp_ws_call", lambda *_a, **_k: _Res([app]))
@@ -251,7 +236,7 @@ def test_missing_config_still_refuses_team_cookies() -> None:
     """Fail safe: without a configured team domain every cookie under
     cloudflareaccess.com is still refused — export, injection and Safari."""
     team, why = access_team.configured_team_domain()
-    assert team is None and "missing" in why
+    assert team is None and "unset" in why
     spec = bundle.SiteBundleSpec([TEAM, APP])  # even a site that names it
     assert bundle.cookie_drop_reason(TEAM, "CF_Authorization", spec) == "access_team"
     assert not browser._broker_cookie_in_scope(TEAM, "CF_Session", [TEAM], None)
@@ -396,24 +381,14 @@ def test_doctor_ok_without_team_cookies(
 def test_dotless_team_domain_from_the_env_is_rejected(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
-    """``com`` would match every .com cookie: refused like the edge file's
-    value, with the reason; the suffix rule still applies."""
+    """``com`` would match every .com cookie: refused
+    with the reason; the suffix rule still applies."""
     monkeypatch.setenv(access_team.TEAM_DOMAIN_ENV, value)
     team, why = access_team.configured_team_domain()
     assert team is None and "not a subdomain" in why
     assert access_team.TEAM_DOMAIN_ENV in why
     assert not access_team.is_team_host("calibre.com")
     assert access_team.is_team_host(TEAM)
-
-
-def test_dotless_team_domain_in_the_edge_file_says_why(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    edge = tmp_path / "edge.json"
-    edge.write_text(json.dumps({"team_domain": "com"}))
-    monkeypatch.setenv(access_team.EDGE_FILE_ENV, str(edge))
-    team, why = access_team.configured_team_domain()
-    assert team is None and "not a subdomain" in why
 
 
 class _BrokenJar(_Jar):

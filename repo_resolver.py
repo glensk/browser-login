@@ -2,15 +2,14 @@
 
 This repo reaches into others by id: credentials (``credctl.py``,
 ``secret-broker-client.py``, ``tools/vault-touchid``), mac-services
-(``safari.py``), mac-regular-running-tasks (``log-ts.py``) and decide
-(``config/edge.json``). Code repos leave the vault one at a time for
-``$CODE_ROOT/<host>/<owner>/<repo>``. When the host installs the stdlib-only
-coderoot resolver read-only at ``~/.local/lib/coderoot/coderoot.py``, it reads
-the host's registry (``~/.config/repos/registry.json``, honours
-``XDG_CONFIG_HOME``), where every entry carries its state here (``legacy``: the
-vault path, ``moved``: the code-root path). This module only LOADS that
-resolver; the routing rules live there. Shell users ask ``repos path <id>`` for
-the same answer.
+(``safari.py``) and mac-regular-running-tasks (``log-ts.py``). Code repos leave
+the vault one at a time for ``$CODE_ROOT/<host>/<owner>/<repo>``. When the host
+installs the stdlib-only coderoot resolver read-only at
+``~/.local/lib/coderoot/coderoot.py``, it reads the host's registry
+(``~/.config/repos/registry.json``, honours ``XDG_CONFIG_HOME``), where every
+entry carries its state here (``legacy``: the vault path, ``moved``: the
+code-root path). This module only LOADS that resolver; the routing rules live
+there. Shell users ask ``repos path <id>`` for the same answer.
 
 Without the resolver (no file, another API version, no or an unreadable
 registry: a standalone checkout) :func:`repo_dir` answers the layout this repo

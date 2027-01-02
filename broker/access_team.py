@@ -11,13 +11,11 @@ domain; the per-app cookies stay and the home services keep working.
 
 The rule needs no configuration: Cloudflare puts every team domain under
 ``cloudflareaccess.com``, so any cookie on that domain or a subdomain of it
-is a team cookie. The CONFIGURED team domain (decide's ``config/edge.json``
-``team_domain``, or ``$CLAUDE_BROWSER_ACCESS_TEAM_DOMAIN``) is only shown
-by ``browser.py doctor``; a value that is not a subdomain of
+is a team cookie. ``$CLAUDE_BROWSER_ACCESS_TEAM_DOMAIN`` may name the team
+domain for ``browser.py doctor``'s line; a value that is not a subdomain of
 ``cloudflareaccess.com`` is rejected with the reason, so a mistyped
-``dom42.space`` can never sweep app cookies. A missing or unreadable
-configuration therefore never lets a team cookie through (fail safe); it is
-reported, never fatal.
+``dom42.space`` can never sweep app cookies. Unset, nothing is missing: the
+rule above already covers every team domain.
 
 Leaf module: stdlib only, no browser and no secrets — names and hosts in,
 booleans out.
@@ -25,25 +23,15 @@ booleans out.
 
 from __future__ import annotations
 
-import json
 import os
-from pathlib import Path
 from typing import Any
 
-import repo_resolver
 from broker.origins import ACCESS_GATE_SUFFIX
 
 #: Every Cloudflare Access team domain is ``<team>.cloudflareaccess.com``.
 ACCESS_TEAM_PARENT = ACCESS_GATE_SUFFIX.lstrip(".")
-#: Explicit team domain (overrides the edge file).
+#: The team domain to name in doctor's line (optional).
 TEAM_DOMAIN_ENV = "CLAUDE_BROWSER_ACCESS_TEAM_DOMAIN"
-#: Path of the edge file to read ``team_domain`` from (default below).
-EDGE_FILE_ENV = "CLAUDE_BROWSER_ACCESS_EDGE_FILE"
-#: decide's edge configuration: the one place the team domain is written down
-#: (`repos path decide` + /config/edge.json).
-DEFAULT_EDGE_FILE = (
-    repo_resolver.repo_dir("decide", "infra/decide") / "config/edge.json"
-)
 
 
 def _norm(host: str) -> str:
@@ -53,49 +41,18 @@ def _norm(host: str) -> str:
 def configured_team_domain() -> tuple[str | None, str]:
     """(team domain, where it came from) — (None, why) when there is none.
 
-    ``$CLAUDE_BROWSER_ACCESS_TEAM_DOMAIN`` first, else ``team_domain`` of the
-    edge file (``$CLAUDE_BROWSER_ACCESS_EDGE_FILE`` or decide's
-    ``config/edge.json``). Cloudflare team domains are always
-    ``<team>.cloudflareaccess.com``; any other value (``com``, ``dom42.space``)
-    would match app cookies, so it is rejected with the reason, from either
-    source, and only the ``*.cloudflareaccess.com`` rule applies.
+    Only ``$CLAUDE_BROWSER_ACCESS_TEAM_DOMAIN`` names one. Cloudflare team
+    domains are always ``<team>.cloudflareaccess.com``; any other value
+    (``com``, ``dom42.space``) would match app cookies, so it is rejected with
+    the reason and only the ``*.cloudflareaccess.com`` rule applies.
     Never raises."""
     env = _norm(os.environ.get(TEAM_DOMAIN_ENV, ""))
-    if env:
-        bad = _not_a_team_domain(env)
-        if bad:
-            return None, f"${TEAM_DOMAIN_ENV} {env!r} {bad}, ignored"
-        return env, f"${TEAM_DOMAIN_ENV}"
-    path = Path(os.environ.get(EDGE_FILE_ENV) or DEFAULT_EDGE_FILE).expanduser()
-    try:
-        stamp = path.stat().st_mtime_ns
-    except FileNotFoundError:
-        return None, f"{path} missing"
-    except OSError as exc:
-        return None, f"{path} unreadable ({type(exc).__name__})"
-    key = (str(path), stamp)
-    if key not in _CACHE:
-        _CACHE.clear()
-        _CACHE[key] = _read_edge(path)
-    return _CACHE[key]
-
-
-# (edge file, mtime_ns) → its verdict: a cookie loop reads the file once.
-_CACHE: dict[tuple[str, int], tuple[str | None, str]] = {}
-
-
-def _read_edge(path: Path) -> tuple[str | None, str]:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return None, f"{path} unreadable ({type(exc).__name__})"
-    team = _norm(data.get("team_domain", "")) if isinstance(data, dict) else ""
-    if not team:
-        return None, f"{path} has no team_domain"
-    bad = _not_a_team_domain(team)
+    if not env:
+        return None, f"${TEAM_DOMAIN_ENV} unset"
+    bad = _not_a_team_domain(env)
     if bad:
-        return None, f"{path} team_domain {team!r} {bad}, ignored"
-    return team, str(path)
+        return None, f"${TEAM_DOMAIN_ENV} {env!r} {bad}, ignored"
+    return env, f"${TEAM_DOMAIN_ENV}"
 
 
 def _not_a_team_domain(team: str) -> str:

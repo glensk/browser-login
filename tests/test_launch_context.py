@@ -19,10 +19,13 @@ from __future__ import annotations
 # pylint: disable=protected-access,missing-function-docstring,import-error
 # pylint: disable=redefined-outer-name,unused-argument,duplicate-code
 # pylint: disable=too-few-public-methods
+import contextlib
 import importlib.util
 import os
+import ssl
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from playwright.sync_api import Error as PlaywrightError
@@ -295,7 +298,7 @@ class _Page:
 
 def _lan(monkeypatch, reachable=True):
     monkeypatch.delenv(browser.LAN_PROBE_ENV, raising=False)
-    monkeypatch.setattr(browser, "_lan_host_reachable", lambda url: reachable)
+    monkeypatch.setattr(browser, "_lan_absence", lambda url: "" if reachable else "x")
 
 
 def test_lan_probe_ok(monkeypatch, capsys):
@@ -306,7 +309,7 @@ def test_lan_probe_ok(monkeypatch, capsys):
     assert log == ["ok"]
     assert page.urls == [browser.LAN_PROBE_DEFAULT_URL]
     out = capsys.readouterr().out
-    assert "✅ LAN probe" in out and "/healthz" not in out  # origin only
+    assert "✅ LAN probe" in out and "/robots.txt" not in out  # origin only
 
 
 def test_lan_probe_address_unreachable_fails_with_hint(monkeypatch, capsys):
@@ -325,6 +328,42 @@ def test_lan_probe_off_lan_is_a_warning_without_navigation(monkeypatch):
     page = _Page(_Resp(200))
     browser._doctor_lan(log, page)
     assert log == ["warn"] and not page.urls
+
+
+@pytest.mark.parametrize(
+    ("route", "connect", "absence"),
+    [
+        ("interface: en0", None, ""),
+        ("interface: lo0", None, "this Mac itself"),
+        ("interface: utun4", None, "utun4"),
+        ("gateway: 198.51.100.1\n  interface: en0", None, "router"),
+        ("interface: en0", TimeoutError(), "no answer"),
+        ("interface: en0", ssl.SSLCertVerificationError(), "another host"),
+        ("", None, "no address"),
+    ],
+)
+def test_lan_absence_needs_a_direct_neighbour(monkeypatch, route, connect, absence):
+    """Regression: a probe name on 127.0.0.1 passed for the LAN and so proved
+    nothing; a VPN tunnel or a stranger at the same address did too."""
+    text = f"   route to: 192.0.2.7\n  {route}\n" if route else ""
+    monkeypatch.setattr(
+        browser.subprocess, "run", lambda *_a, **_k: SimpleNamespace(stdout=text)
+    )
+    dialled: list[tuple[str, int]] = []
+
+    def dial(address, timeout):
+        assert timeout <= 3
+        dialled.append(address)
+        if connect:
+            raise connect
+        return contextlib.nullcontext()
+
+    tls = SimpleNamespace(wrap_socket=lambda *_a, **_k: contextlib.nullcontext())
+    monkeypatch.setattr(browser.socket, "create_connection", dial)
+    monkeypatch.setattr(browser.ssl, "create_default_context", lambda: tls)
+    got = browser._lan_absence("https://lan.example/x")
+    assert absence in got and bool(got) is bool(absence)
+    assert dialled in ([], [("192.0.2.7", 443)])
 
 
 def test_lan_probe_disabled_by_env(monkeypatch):

@@ -288,7 +288,9 @@ desktop**: no focus steal, no window, no z-order change, no native prompt
   context ok and skips the LAN probe (tp#3307). The default browser, `admin`
   and `alt` keep the refusal.
   `doctor` reports the launch context and loads a LAN URL
-  (`CLAUDE_BROWSER_LAN_PROBE_URL`, default the decide-lan healthz). A headed window
+  (`CLAUDE_BROWSER_LAN_PROBE_URL`, default a static file of the LAN-only
+  `firefly.dom42.space`); away from that LAN — a VPN tunnel to it included — it
+  skips the load with a ⚠ and the reason. A headed window
   opens behind the frontmost app; macOS pauses rendering of an occluded window
   (rAF stops, every Playwright click times out on "stable"), which is why the
   `--disable-backgrounding-*` flags stay, and why `Page.bringToFront` (which on
@@ -1822,11 +1824,10 @@ the `himalaya` helpers. The CDP endpoint is always `http://127.0.0.1:<port>` (ne
   `access team cookies` line (❌ with host + name when one is present, never a
   value) and an `access sweep` line (❌ last pass failed, ⚠ no pass in 5 min,
   ⚠ only busy passes and no real sweep in 5 min — a stuck maintenance record
-  or switch, ⚠ a drop in the last 24 h). The configured team domain comes from
-  `$CLAUDE_BROWSER_ACCESS_TEAM_DOMAIN`, else `team_domain` in decide's
-  `config/edge.json` (`$CLAUDE_BROWSER_ACCESS_EDGE_FILE` overrides the path);
+  or switch, ⚠ a drop in the last 24 h). Only
+  `$CLAUDE_BROWSER_ACCESS_TEAM_DOMAIN` (optional) names the team domain;
   a value that is not a subdomain of `cloudflareaccess.com` (`com`,
-  `dom42.space`) is rejected from either source — it would match app cookies
+  `dom42.space`) is rejected — it would match app cookies
   — with the reason shown by `doctor`. It is informational on top of the
   suffix rule, so a missing or rejected configuration never lets a team
   cookie through. No

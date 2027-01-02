@@ -129,7 +129,7 @@ def programs(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Env]:
         mp.setenv("HOME", str(home))
         for name in PINS:
             mp.delenv(name, raising=False)
-        mp.setenv(access_team.EDGE_FILE_ENV, str(home / "missing.json"))
+        mp.delenv(access_team.TEAM_DOMAIN_ENV, raising=False)
         impl = load_script("browser_access_fast_test", "bin/browser_impl.py")
         entry = load_script("access_sweep_fast_entry_test", "bin/access_sweep.py")
         mp.setitem(sys.modules, "browser_impl", impl)
@@ -370,15 +370,12 @@ def test_the_port_table_is_the_programs(
         assert fast.running({}) is None
 
 
-def test_every_team_domain_is_a_doubt(programs: Env, tmp_path: Path) -> None:
+def test_every_team_domain_is_a_doubt(programs: Env) -> None:
     """Regression: the short pass's test must cover every domain the full
     sweep deletes on, whatever team domain is configured."""
     for team in ("own.cloudflareaccess.com", "dom42.space", "com", ""):
-        edge = tmp_path / "edge.json"
-        edge.write_text(json.dumps({"team_domain": team}), encoding="utf-8")
         with pytest.MonkeyPatch.context() as mp:
-            mp.setenv(access_team.EDGE_FILE_ENV, str(edge))
-            access_team._CACHE.clear()
+            mp.setenv(access_team.TEAM_DOMAIN_ENV, team)
             for domain in (
                 "own.cloudflareaccess.com",
                 ".Own.CloudflareAccess.com",
@@ -389,7 +386,6 @@ def test_every_team_domain_is_a_doubt(programs: Env, tmp_path: Path) -> None:
             ):
                 if access_team.is_team_host(domain):
                     assert not programs.entry.fast.no_team_cookie([{"domain": domain}])
-    access_team._CACHE.clear()
 
 
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d ")
