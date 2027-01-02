@@ -7141,15 +7141,12 @@ def _open_committed(requested: str, landed: object) -> str:
     return "redirect"
 
 
-# `open -N` (tp#1792): how long the new tab's ``Page.navigate`` may take to
-# answer (it answers on commit), its page websocket included — capped by
-# what is left of OPEN_LOAD_BUDGET_S.
-OPEN_NAVIGATE_BUDGET_S = 10.0
 # `open` (tp#1900): the TOTAL deadline, after the tab is created, for
-# ``Page.navigate`` plus the wait for the tab to leave its marker; a tab
-# still on it then is closed and `open` exits 1. `-w/--wait` overrides it,
-# clamped to OPEN_WAIT_MAX_S so guided login's 60 s `_self_run` kill of an
-# `open` stays out of reach.
+# ``Page.navigate`` (it answers on commit; its page websocket included, no
+# cap of its own) plus the wait for the tab to leave its marker; a tab still
+# on it then is closed and `open` exits 1, whatever ``Page.navigate``
+# answered. `-w/--wait` overrides it, clamped to OPEN_WAIT_MAX_S so guided
+# login's 60 s `_self_run` kill of an `open` stays out of reach.
 OPEN_LOAD_BUDGET_S = 15.0
 OPEN_WAIT_MAX_S = 50.0
 
@@ -7171,13 +7168,14 @@ def _open_create_target(
     was an unowned content tab no reap rule closes.
 
     After the navigate (tp#1900), the tab must leave its marker within
-    `wait_s` (default OPEN_LOAD_BUDGET_S, one deadline over the navigate and
-    the poll): a tab still on it — or on ``about:blank`` when `url` is not
-    ``about:blank`` — is closed, a failure. A ``Page.navigate`` that answered
-    ``errorText`` is not (Chrome's error page counts, tp#1792), nor a tab
-    still listed on ``""`` or not listed at all. One ``open_navigate``
-    journal event, origin only. `listing` is the tab's last ``/json/list``
-    entry (``{}`` when it was never listed).
+    `wait_s` (default OPEN_LOAD_BUDGET_S, one deadline: the navigate may use
+    all of it, the poll gets the rest): a tab still on it — or on
+    ``about:blank`` when `url` is not ``about:blank`` — is closed, a failure,
+    whether or not ``Page.navigate`` answered ``errorText`` (named in the
+    message). Not a failure: a COMMITTED Chrome error page (listed off the
+    marker, tp#1792), nor a tab still listed on ``""`` or not listed at all.
+    One ``open_navigate`` journal event, origin only. `listing` is the tab's
+    last ``/json/list`` entry (``{}`` when it was never listed).
     """
     budget = OPEN_LOAD_BUDGET_S if wait_s is None else wait_s
     marker = _new_owned_marker()
@@ -7210,10 +7208,7 @@ def _open_create_target(
         )
 
     err, reply = _cdp_navigate_target(
-        port,
-        tid,
-        url,
-        min(OPEN_NAVIGATE_BUDGET_S, max(0.0, deadline - time.monotonic())),
+        port, tid, url, max(0.0, deadline - time.monotonic())
     )
     if err is not None:
         event(False, err, "none")
@@ -7232,20 +7227,19 @@ def _open_create_target(
     )
     landed = info.get("url")
     state = _open_nav_state(landed, blank_ok)
-    if state == "stuck" and not page_error:
+    if state == "stuck":
         event(loader, page_error, "none")
         closed = _cdp_close_target(port, tid, ws_url=ws_url)
         tail = "tab closed" if closed else "the tab could not be closed"
+        reason = f" ({page_error})" if page_error else ""
         return (
             None,
             f"open: the new tab did not navigate to {_tab_hint(url)} within "
-            f"{budget:g}s ({tail}).",
+            f"{budget:g}s{reason} ({tail}).",
             {},
         )
     if state == "left":
         committed = _open_committed(url, landed)
-    elif state == "stuck":  # after an errorText: Chrome's error page, exit 0
-        committed = "none"
     else:  # undecided: still listed on "" or not listed at all
         committed = "unknown"
     event(loader, page_error, committed)
@@ -7261,9 +7255,10 @@ def _cdp_navigate_target(
     ``(None, reply)`` on success, else ``(why, {})``; `reply` is the CDP
     result (``frameId``, ``loaderId`` — absent for a same-document
     navigation — and ``errorText``). A page error (``errorText``: DNS,
-    refused …) still counts as success — the tab shows Chrome's error page,
-    as a tab created on `url` would. The target's websocket URL is looked
-    for in ``/json/list`` until it is listed, within the same budget."""
+    refused …) is no failure here: the caller checks whether the tab left
+    its start page (Chrome's error page) or not (aborted). The target's
+    websocket URL is looked for in ``/json/list`` until it is listed, within
+    the same budget."""
     deadline = time.monotonic() + budget_s
 
     def left() -> float:

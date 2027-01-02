@@ -1232,3 +1232,38 @@ def test_open_commit_to_a_data_url_succeeds(fake, cache, capsys):
     assert f"target={tid}" in cap.out
     assert "❌" not in cap.err
     assert tid not in fake.closed
+
+
+def test_open_stuck_after_an_error_text_fails_and_closes_the_tab(
+    fake, cache, monkeypatch, capsys
+):
+    """(h) tp#1900 B8: Page.navigate answered errorText but no error page
+    committed — the tab is still on its marker at the deadline: exit 1."""
+    fake.add("EXIST001", "https://ok.example/", "ok")
+    fake.navigate_error_text = "net::ERR_ABORTED"
+    monkeypatch.setattr(browser, "OPEN_LOAD_BUDGET_S", 0.3, raising=False)
+    assert browser.cmd_open(fake.port, FRAG_URL, new=True) == 1
+    cap = capsys.readouterr()
+    assert "target=" not in cap.out
+    assert cap.err.count("❌") == 1
+    assert "ERR_ABORTED" in cap.err and "hub.example.test" in cap.err
+    assert "/pair" not in cap.err + cap.out
+    assert "code-123" not in cap.err + cap.out
+    (tid,) = fake.created
+    assert tid in fake.closed and set(fake.targets) == {"EXIST001"}
+
+
+def test_open_wait_extends_the_navigate_budget(fake, cache, monkeypatch, capsys):
+    """(i) tp#1900 B8: `-w` is the navigate's budget too — a Page.navigate
+    answering after the default deadline (and after the old 10 s navigate
+    cap, scaled down here) still succeeds within `-w`."""
+    fake.add("EXIST001", "https://ok.example/", "ok")
+    fake.navigate_delay_s = 0.4
+    monkeypatch.setattr(browser, "OPEN_LOAD_BUDGET_S", 0.3, raising=False)
+    monkeypatch.setattr(browser, "OPEN_NAVIGATE_BUDGET_S", 0.3, raising=False)
+    assert browser.cmd_open(fake.port, FRAG_URL, new=True, wait_s=1.0) == 0
+    cap = capsys.readouterr()
+    (tid,) = fake.created
+    assert f"target={tid}" in cap.out
+    assert "❌" not in cap.err
+    assert tid not in fake.closed

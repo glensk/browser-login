@@ -86,7 +86,8 @@ browser.py open https://…     # a NEW background tab (raw CDP, no Playwright a
                               #   The URL is passed through untouched (a #fragment too). Exit 1 if
                               #   the tab did not leave its blank start page within `-w/--wait
                               #   SECONDS` (default 15, max 50; tab closed, no `target=` line,
-                              #   origin-only ❌). A redirect to another origin still exits 0 with
+                              #   origin-only ❌), also when Chrome reported a net error (the ❌
+                              #   names it). A redirect to another origin still exits 0 with
                               #   one `⚠ open: redirected to <origin>` line on stderr (tp#1900)
 browser.py open -r https://…  # --reuse: navigate an existing same-URL tab instead (manual use
                               #   only; matches sans query/fragment; none → a new tab)

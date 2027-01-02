@@ -98,6 +98,11 @@ class FakeCdp:
     navigate_noop = False
     # Page.navigate commits this URL instead of the requested one (a redirect).
     navigate_redirect_to: str | None = None
+    # Page.navigate answers with this errorText (and a loaderId) but the tab
+    # stays on its marker: no error page commits (tp#1900 B8).
+    navigate_error_text: str | None = None
+    # Seconds the fake waits before answering Page.navigate (tp#1900 B8).
+    navigate_delay_s = 0.0
 
     def __init__(self) -> None:
         self.targets: dict[str, FakeTarget] = {}
@@ -269,6 +274,17 @@ class FakeCdp:
         """``Page.navigate``: the target commits at once (tp#1792)."""
         if self.navigate_fail:
             return {"id": msg["id"], "error": {"code": -32000, "message": "nope"}}
+        if self.navigate_delay_s:
+            time.sleep(self.navigate_delay_s)
+        if self.navigate_error_text is not None:
+            return {
+                "id": msg["id"],
+                "result": {
+                    "frameId": target.tid,
+                    "loaderId": "L",
+                    "errorText": self.navigate_error_text,
+                },
+            }
         if self.navigate_noop:
             return {"id": msg["id"], "result": {"frameId": target.tid}}
         target.url = self.navigate_redirect_to or str(
